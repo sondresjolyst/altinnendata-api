@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.18.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.17.2...v1.18.0) (2026-12-06)
+
+
+### Features
+
+* **marketing:** add a Google Analytics measurement ID setting ([#199](https://github.com/sondresjolyst/altinnendata-api/issues/199)) ([0512b83](https://github.com/sondresjolyst/altinnendata-api/commit/0512b83a2602574f949c561702b394fd33a1c3b4))
+
+
+### Dependencies
+
+* **docker:** update mcr.microsoft.com/dotnet/aspnet from bc0d665 to ca396ec ([4f65930](https://github.com/sondresjolyst/altinnendata-api/commit/4f6593089d4b149b1d8f1138f3bbb4b268b27666))
+* **docker:** update mcr.microsoft.com/dotnet/aspnet from ca396ec to 529e320 ([2a84714](https://github.com/sondresjolyst/altinnendata-api/commit/2a84714dbb36261d4376ec239b8af19d0ad29b4c))
+* **docker:** update mcr.microsoft.com/dotnet/sdk from 2794448 to df45bb8 ([2a84714](https://github.com/sondresjolyst/altinnendata-api/commit/2a84714dbb36261d4376ec239b8af19d0ad29b4c))
+* **docker:** update mcr.microsoft.com/dotnet/sdk from 65f3c7c to 2794448 ([4f65930](https://github.com/sondresjolyst/altinnendata-api/commit/4f6593089d4b149b1d8f1138f3bbb4b268b27666))
+* **nuget:** update Testcontainers.PostgreSql from 4.16.0 to 4.17.0 ([5191c63](https://github.com/sondresjolyst/altinnendata-api/commit/5191c63edf64588b378f71fb596d4c3be554b383))
+
 ## [1.17.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.17.1...v1.17.2) (2026-11-23)
 
 
