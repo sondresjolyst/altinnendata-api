@@ -15,6 +15,9 @@ namespace altinnendata_api.Models.Shop
         /// <summary>The TikTok Pixel ID, 10 to 32 capital letters and digits. Null while the Pixel is off.</summary>
         public string? TikTokPixelId { get; set; }
 
+        /// <summary>The Google Analytics 4 measurement ID, G- and 4 to 20 capital letters and digits. Null while Google Analytics is off.</summary>
+        public string? GoogleAnalyticsId { get; set; }
+
         /// <summary>The access token for the Meta Conversions API. Write-only: no endpoint returns it.</summary>
         public string? MetaCapiToken { get; set; }
 

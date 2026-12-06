@@ -76,6 +76,10 @@ namespace altinnendata_api.Models
                 .Property(s => s.TikTokPixelId)
                 .HasMaxLength(32);
 
+            modelBuilder.Entity<ShopSettings>()
+                .Property(s => s.GoogleAnalyticsId)
+                .HasMaxLength(24);
+
             modelBuilder.Entity<ShopSettings>().Property(s => s.MetaCapiToken).HasMaxLength(512);
             modelBuilder.Entity<ShopSettings>().Property(s => s.TikTokEventsToken).HasMaxLength(512);
 

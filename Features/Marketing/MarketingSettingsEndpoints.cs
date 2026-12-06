@@ -16,7 +16,7 @@ namespace altinnendata_api.Features.Marketing
         }
 
         private static MarketingSettingsDto AdminView(ShopSettings settings) =>
-            new(settings.MetaPixelId, settings.TikTokPixelId, settings.MetaCapiToken != null, settings.TikTokEventsToken != null);
+            new(settings.MetaPixelId, settings.TikTokPixelId, settings.GoogleAnalyticsId, settings.MetaCapiToken != null, settings.TikTokEventsToken != null);
 
         public static async Task<IResult> Update(UpdateMarketingSettingsDto dto, ApplicationDbContext db, CancellationToken ct)
         {
@@ -24,6 +24,7 @@ namespace altinnendata_api.Features.Marketing
 
             settings.MetaPixelId = UpdateMarketingSettingsDto.Normalize(dto.MetaPixelId);
             settings.TikTokPixelId = UpdateMarketingSettingsDto.Normalize(dto.TikTokPixelId);
+            settings.GoogleAnalyticsId = UpdateMarketingSettingsDto.Normalize(dto.GoogleAnalyticsId);
             settings.MetaCapiToken = UpdateMarketingSettingsDto.NextToken(dto.MetaCapiToken, settings.MetaCapiToken);
             settings.TikTokEventsToken = UpdateMarketingSettingsDto.NextToken(dto.TikTokEventsToken, settings.TikTokEventsToken);
             settings.UpdatedAt = DateTime.UtcNow;
@@ -35,7 +36,7 @@ namespace altinnendata_api.Features.Marketing
         public static async Task<IResult> GetPublic(ApplicationDbContext db, CancellationToken ct)
         {
             var settings = await db.ShopSettings.AsNoTracking().FirstAsync(s => s.Id == 1, ct);
-            return TypedResults.Ok(new MarketingConfigDto(settings.MetaPixelId, settings.TikTokPixelId));
+            return TypedResults.Ok(new MarketingConfigDto(settings.MetaPixelId, settings.TikTokPixelId, settings.GoogleAnalyticsId));
         }
 
         public class Endpoints : IEndpoint
