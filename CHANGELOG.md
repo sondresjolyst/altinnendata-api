@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.18.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.0...v1.18.1) (2026-12-13)
+
+
+### Dependencies
+
+* **docker:** update mcr.microsoft.com/dotnet/aspnet from 529e320 to ec42ae2 ([d7cea7a](https://github.com/sondresjolyst/altinnendata-api/commit/d7cea7a6d3835ed2837dc8f1f00c09990b731f7a))
+* **docker:** update mcr.microsoft.com/dotnet/sdk from df45bb8 to 6a14ece ([d7cea7a](https://github.com/sondresjolyst/altinnendata-api/commit/d7cea7a6d3835ed2837dc8f1f00c09990b731f7a))
+* **nuget:** update microsoft packages to 11.0.1 ([#205](https://github.com/sondresjolyst/altinnendata-api/issues/205)) ([e7ec239](https://github.com/sondresjolyst/altinnendata-api/commit/e7ec2396c615fc0e52f23835f6e0c4d084ed0eef))
+* **nuget:** update Serilog.AspNetCore from 11.0.0 to 11.0.1 ([083c255](https://github.com/sondresjolyst/altinnendata-api/commit/083c255447e900aa2aba0762404bb82674224c9d))
+* **nuget:** update Serilog.Sinks.Console from 6.1.1 to 6.1.2 ([083c255](https://github.com/sondresjolyst/altinnendata-api/commit/083c255447e900aa2aba0762404bb82674224c9d))
+* **nuget:** update System.IdentityModel.Tokens.Jwt from 8.23.0 to 8.25.0 ([083c255](https://github.com/sondresjolyst/altinnendata-api/commit/083c255447e900aa2aba0762404bb82674224c9d))
+* **nuget:** update xunit.v3 from 4.0.3 to 4.0.4 ([083c255](https://github.com/sondresjolyst/altinnendata-api/commit/083c255447e900aa2aba0762404bb82674224c9d))
+
 ## [1.18.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.17.2...v1.18.0) (2026-12-06)
 
 
