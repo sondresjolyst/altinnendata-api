@@ -23,6 +23,10 @@ namespace altinnendata_api.Models
         public DbSet<PcBuildTranslation> PcBuildTranslations { get; set; }
         public DbSet<PcBuildComponent> PcBuildComponents { get; set; }
         public DbSet<PcBuildImage> PcBuildImages { get; set; }
+        public DbSet<Article> Articles { get; set; }
+        public DbSet<ArticleTranslation> ArticleTranslations { get; set; }
+        public DbSet<ArticleImage> ArticleImages { get; set; }
+        public DbSet<ArticleSlugRedirect> ArticleSlugRedirects { get; set; }
         public DbSet<BuildClass> BuildClasses { get; set; }
         public DbSet<BuildClassTranslation> BuildClassTranslations { get; set; }
         public DbSet<ComponentCondition> ComponentConditions { get; set; }
@@ -250,6 +254,47 @@ namespace altinnendata_api.Models
                 .HasOne(i => i.ContentImage)
                 .WithMany()
                 .HasForeignKey(i => i.ContentImageId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<Article>()
+                .HasIndex(a => a.Slug)
+                .IsUnique();
+
+            modelBuilder.Entity<Article>()
+                .HasOne(a => a.CoverImage)
+                .WithMany()
+                .HasForeignKey(a => a.CoverImageId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<ArticleTranslation>()
+                .HasIndex(t => new { t.ArticleId, t.Locale })
+                .IsUnique();
+
+            modelBuilder.Entity<ArticleTranslation>()
+                .HasOne(t => t.Article)
+                .WithMany(a => a.Translations)
+                .HasForeignKey(t => t.ArticleId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ArticleImage>()
+                .HasKey(i => new { i.ArticleId, i.ContentImageId });
+
+            modelBuilder.Entity<ArticleImage>()
+                .HasOne(i => i.Article)
+                .WithMany(a => a.Images)
+                .HasForeignKey(i => i.ArticleId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ArticleImage>()
+                .HasOne(i => i.ContentImage)
+                .WithMany()
+                .HasForeignKey(i => i.ContentImageId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ArticleSlugRedirect>()
+                .HasOne(r => r.Article)
+                .WithMany(a => a.Redirects)
+                .HasForeignKey(r => r.ArticleId)
                 .OnDelete(DeleteBehavior.Cascade);
 
             modelBuilder.Entity<PcBuildComponent>()
