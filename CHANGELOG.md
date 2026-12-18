@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.1...v1.18.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **builds:** read the build list in one query and the build graph in one snapshot ([c479507](https://github.com/sondresjolyst/altinnendata-api/commit/c479507b2e315b3a8a25374a3e1e29bbb84779d1))
+
 ## [1.18.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.0...v1.18.1) (2026-12-13)
 
 
