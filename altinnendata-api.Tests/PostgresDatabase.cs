@@ -42,7 +42,7 @@ public sealed class PostgresDatabase : IAsyncLifetime
 
     private static ApplicationDbContext Create(string connectionString) =>
         new(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseNpgsql(connectionString)
+            .UseNpgsql(connectionString, ApplicationDbContext.NpgsqlOptions)
             .Options);
 }
 

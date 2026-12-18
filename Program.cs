@@ -54,7 +54,7 @@ namespace altinnendata_api
             builder.Services.AddScoped<IMapper, ServiceMapper>();
 
             builder.Services.AddDbContext<ApplicationDbContext>(options =>
-                options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+                options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection"), ApplicationDbContext.NpgsqlOptions));
 
             builder.Services.AddMemoryCache();
             builder.Services.AddShopVipps(builder.Configuration, requireKeyCertificate: builder.Environment.IsProduction());

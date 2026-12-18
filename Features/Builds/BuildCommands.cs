@@ -55,6 +55,8 @@ namespace altinnendata_api.Features.Builds
                 .Include(b => b.BuildClass).ThenInclude(c => c!.Translations)
                 .Include(b => b.Components)
                 .Include(b => b.Images)
+                // One query, so the rows this save replaces belong to the version of the build it checks.
+                .AsSingleQuery()
                 .FirstOrDefaultAsync(b => b.Id == id, ct);
             if (build == null) return TypedResults.NotFound();
             // A form opened before a checkout held the build would otherwise clear the hold and allow a second sale.
@@ -155,16 +157,7 @@ namespace altinnendata_api.Features.Builds
             (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value).Ticks / TimeSpan.TicksPerMillisecond;
 
         private static async Task<PcBuild?> LoadAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
-            await db.PcBuilds
-                .AsNoTracking()
-                .Include(b => b.Translations)
-                .Include(b => b.BuildClass).ThenInclude(c => c!.Translations)
-                .Include(b => b.Components).ThenInclude(c => c.ComponentPart).ThenInclude(p => p!.Manufacturer)
-                .Include(b => b.Components).ThenInclude(c => c.ComponentPart).ThenInclude(p => p!.Category).ThenInclude(c => c!.Translations)
-                .Include(b => b.Components).ThenInclude(c => c.ComponentCategory).ThenInclude(c => c!.Translations)
-                .Include(b => b.Components).ThenInclude(c => c.Condition).ThenInclude(c => c!.Translations)
-                .Include(b => b.Images)
-                .FirstOrDefaultAsync(b => b.Id == id, ct);
+            await BuildQueries.WithGraph(db).FirstOrDefaultAsync(b => b.Id == id, ct);
 
         private static string DefaultTitle(CreateBuildDto dto) =>
             dto.Translations.First(t => string.Equals(t.Locale, Locales.Default, StringComparison.OrdinalIgnoreCase)).Title;
