@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
-using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 using SjolystInnovation.AppKit.SiteSettings;
 using altinnendata_api.Models.Admin;
 using altinnendata_api.Models.Shop;
@@ -16,13 +15,6 @@ namespace altinnendata_api.Models
     public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options)
         : IdentityDbContext<User, IdentityRole, string>(options), IAuthDbContext, IVippsWebhookDbContext, IDataProtectionKeyContext
     {
-        /// <summary>
-        /// The Npgsql options the app runs with. A query that includes several collections reads each one in its own
-        /// query, so the rows do not multiply.
-        /// </summary>
-        public static void NpgsqlOptions(NpgsqlDbContextOptionsBuilder npgsql) =>
-            npgsql.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
-
         public DbSet<RefreshToken> RefreshTokens { get; set; }
         public DbSet<AppSettings> AppSettings { get; set; }
         public DbSet<PageSections> PageSections { get; set; }

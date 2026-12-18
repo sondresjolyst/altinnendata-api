@@ -17,13 +17,16 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
 
     private static HttpContext Anonymous => MakeControllerContext().HttpContext;
 
+    private static HttpContext Admin => MakeControllerContext(isAdmin: true).HttpContext;
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private static List<T> Translated<T>(Func<string, T> make) => [make("no"), make("en")];
 
     /// <summary>
-    /// A catalog the size of a busy shop: <paramref name="builds"/> builds with 10 catalog parts, 8 images and a
-    /// class each. Every build, class, category and condition has a Norwegian and an English translation.
+    /// A catalog the size of a busy shop: <paramref name="builds"/> builds with 10 catalog parts and 8 images each.
+    /// Every build, class, category and condition has a Norwegian and an English translation. Every fifth build is a
+    /// draft, every seventh has no class, and the builds alternate between two categories.
     /// </summary>
     private static async Task SeedCatalogAsync(ApplicationDbContext db, int builds)
     {
@@ -54,12 +57,12 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
             db.PcBuilds.Add(new PcBuild
             {
                 Slug = $"build-{b}",
-                Published = true,
+                Published = b % 5 != 4,
                 Availability = b % 3 == 0 ? BuildAvailability.Sold : BuildAvailability.Available,
-                Category = "gaming",
+                Category = b % 2 == 0 ? "gaming" : "kontor",
                 PriceNok = 10000 + b,
                 SortOrder = b % 4,
-                BuildClass = classes[b % classes.Count],
+                BuildClass = b % 7 == 0 ? null : classes[b % classes.Count],
                 Translations = Translated(l => new PcBuildTranslation { Locale = l, Title = $"Build {b} {l}", Summary = "Summary", Description = "Description" }),
                 Components = parts.Select((p, i) => new PcBuildComponent
                 {
@@ -78,7 +81,7 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
 
     private static ApplicationDbContext Counted(ApplicationDbContext existing, RowCounter counter) =>
         new(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseNpgsql(existing.Database.GetConnectionString(), ApplicationDbContext.NpgsqlOptions)
+            .UseNpgsql(existing.Database.GetConnectionString())
             .AddInterceptors(counter)
             .Options);
 
@@ -86,9 +89,9 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
         Assert.IsType<Ok<IEnumerable<BuildSummaryDto>>>(
             await BuildQueries.GetAll(Anonymous, db, Ct, locale, availability)).Value!.ToList();
 
-    // In this catalog the list reads under 7 rows a build: the build, its 2 translations, its 3 conditions, and the
-    // few classes and conditions they share. Reading the parts and images of every build takes over 80 rows a build,
-    // even with a query for each collection. One joined query of the whole graph takes 2,560 a build.
+    // In this catalog the list reads 6 rows a build, its 2 translations times its 3 conditions, and the few classes
+    // and conditions they share. Reading the parts and images of every build takes over 80 rows a build, even with a
+    // query for each collection. One joined query of the whole graph takes 2,560 a build.
     // 10 a build leaves room for small changes and still catches both.
     private const int ListRowsPerBuild = 10;
 
@@ -105,7 +108,8 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
         var counter = new RowCounter();
         await using var db = Counted(seed, counter);
 
-        var list = await ListAsync(db, "en");
+        var list = Assert.IsType<Ok<IEnumerable<BuildSummaryDto>>>(
+            await BuildQueries.GetAll(Admin, db, Ct, "en", all: true)).Value!.ToList();
 
         Assert.Equal(builds, list.Count);
         Assert.InRange(counter.Rows, builds, builds * ListRowsPerBuild);
@@ -127,18 +131,25 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
     }
 
     [Theory]
-    [InlineData("no", null)]
-    [InlineData("en", null)]
-    [InlineData("en", "available")]
-    public async Task List_MatchesTheSummaryOfTheFullBuild(string locale, string? availability)
+    [InlineData("no", null, null, false)]
+    [InlineData("en", null, null, false)]
+    [InlineData("en", "available", null, false)]
+    [InlineData("no", null, "kontor", false)]
+    [InlineData("en", null, null, true)]
+    [InlineData("no", "sold", "gaming", true)]
+    public async Task List_MatchesTheSummaryOfTheFullBuild(string locale, string? availability, string? category, bool admin)
     {
         await using var db = await postgres.NewContextAsync();
-        await SeedCatalogAsync(db, 12);
+        await SeedCatalogAsync(db, 15);
 
-        var list = await ListAsync(db, locale, availability);
+        var list = Assert.IsType<Ok<IEnumerable<BuildSummaryDto>>>(
+            await BuildQueries.GetAll(admin ? Admin : Anonymous, db, Ct, locale, availability, category, all: true)).Value!.ToList();
 
+        BuildAvailability? parsed = availability == null ? null : Enum.Parse<BuildAvailability>(availability, ignoreCase: true);
         var full = await BuildQueries.WithGraph(db)
-            .Where(b => availability == null || b.Availability == BuildAvailability.Available)
+            .Where(b => admin || b.Published)
+            .Where(b => parsed == null || b.Availability == parsed)
+            .Where(b => category == null || b.Category == category)
             .OrderBy(b => b.SortOrder).ThenByDescending(b => b.BuiltOn).ThenByDescending(b => b.CreatedAt)
             .ToListAsync(Ct);
         Assert.Equal(
@@ -150,15 +161,18 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
     public async Task List_FallsBackToTheDefaultLocale_ThenToAnyTranslation()
     {
         await using var db = await postgres.NewContextAsync();
+        var other = new PcBuild { Slug = "other", Published = true, SortOrder = 1 };
         db.PcBuilds.AddRange(
             new PcBuild { Slug = "norwegian", Published = true, SortOrder = 0, Translations = [new PcBuildTranslation { Locale = "no", Title = "Norsk" }] },
-            new PcBuild
-            {
-                Slug = "other", Published = true, SortOrder = 1,
-                Translations = [new PcBuildTranslation { Locale = "de", Title = "Deutsch" }, new PcBuildTranslation { Locale = "sv", Title = "Svenska" }]
-            },
+            other,
             new PcBuild { Slug = "untitled", Published = true, SortOrder = 2 });
         await db.SaveChangesAsync(Ct);
+        // Saved one at a time, so the ids follow this order.
+        foreach (var (locale, title) in new[] { ("de", "Deutsch"), ("sv", "Svenska") })
+        {
+            other.Translations.Add(new PcBuildTranslation { Locale = locale, Title = title });
+            await db.SaveChangesAsync(Ct);
+        }
 
         var list = await ListAsync(db, "en");
 
@@ -287,5 +301,51 @@ public class BuildListTests(PostgresDatabase postgres) : TestBase
         var result = await BuildQueries.GetAll(Anonymous, db, Ct, "no", "gone");
 
         Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsType<ProblemHttpResult>(result).StatusCode);
+    }
+
+    private static ApplicationDbContext ChangedAfterFirstQuery(ApplicationDbContext existing, Func<Task> change) =>
+        new(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(existing.Database.GetConnectionString())
+            .AddInterceptors(new AfterFirstQuery(change))
+            .Options);
+
+    [Theory]
+    [InlineData("sort order")]
+    [InlineData("unpublished")]
+    [InlineData("reserved")]
+    public async Task List_ASaveWhileItIsRead_DoesNotMixVersions(string change)
+    {
+        await using var seed = await postgres.NewContextAsync();
+        await SeedCatalogAsync(seed, 6);
+        var before = JsonSerializer.Serialize(await ListAsync(seed, "en", "available"), Json);
+        await using var other = postgres.NewContextOn(seed);
+        var build = other.PcBuilds.Where(b => b.Slug == "build-1");
+        await using var db = ChangedAfterFirstQuery(seed, () => change switch
+        {
+            "sort order" => build.ExecuteUpdateAsync(s => s.SetProperty(b => b.SortOrder, 99), Ct),
+            "unpublished" => build.ExecuteUpdateAsync(s => s.SetProperty(b => b.Published, false), Ct),
+            _ => build.ExecuteUpdateAsync(s => s.SetProperty(b => b.Availability, BuildAvailability.Reserved), Ct),
+        });
+
+        var during = await ListAsync(db, "en", "available");
+
+        Assert.Equal(before, JsonSerializer.Serialize(during, Json));
+    }
+
+    [Fact]
+    public async Task Detail_ASaveWhileItIsRead_DoesNotMixVersions()
+    {
+        await using var seed = await postgres.NewContextAsync();
+        await SeedCatalogAsync(seed, 3);
+        var before = JsonSerializer.Serialize(
+            Assert.IsType<Ok<BuildDetailDto>>(await BuildQueries.GetBySlug("build-1", Anonymous, seed, Ct, "en")).Value, Json);
+        await using var other = postgres.NewContextOn(seed);
+        await using var db = ChangedAfterFirstQuery(seed, () => other.PcBuilds
+            .Where(b => b.Slug == "build-1")
+            .ExecuteUpdateAsync(s => s.SetProperty(b => b.Slug, "build-1-renamed"), Ct));
+
+        var during = Assert.IsType<Ok<BuildDetailDto>>(await BuildQueries.GetBySlug("build-1", Anonymous, db, Ct, "en")).Value;
+
+        Assert.Equal(before, JsonSerializer.Serialize(during, Json));
     }
 }

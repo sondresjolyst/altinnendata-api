@@ -7,7 +7,7 @@ namespace altinnendata_api.Features.Builds
     /// What the build list needs of one build, read without its parts and images. <see cref="Build"/> has no
     /// navigations loaded. <see cref="Conditions"/> may repeat a condition, and the mapping keeps one of each.
     /// </summary>
-    public sealed record BuildListRow(
+    internal sealed record BuildListRow(
         PcBuild Build,
         IReadOnlyList<PcBuildTranslation> Translations,
         BuildClass? BuildClass,
@@ -115,7 +115,7 @@ namespace altinnendata_api.Features.Builds
                 build.Components.Select(c => c.Condition).ToList(),
                 AllPartsHaveCondition(build)), locale);
 
-        public static BuildSummaryDto ToSummary(BuildListRow row, string locale)
+        internal static BuildSummaryDto ToSummary(BuildListRow row, string locale)
         {
             var build = row.Build;
             var translation = PickTranslation(row.Translations, locale);
