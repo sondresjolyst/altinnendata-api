@@ -155,16 +155,7 @@ namespace altinnendata_api.Features.Builds
             (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value).Ticks / TimeSpan.TicksPerMillisecond;
 
         private static async Task<PcBuild?> LoadAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
-            await db.PcBuilds
-                .AsNoTracking()
-                .Include(b => b.Translations)
-                .Include(b => b.BuildClass).ThenInclude(c => c!.Translations)
-                .Include(b => b.Components).ThenInclude(c => c.ComponentPart).ThenInclude(p => p!.Manufacturer)
-                .Include(b => b.Components).ThenInclude(c => c.ComponentPart).ThenInclude(p => p!.Category).ThenInclude(c => c!.Translations)
-                .Include(b => b.Components).ThenInclude(c => c.ComponentCategory).ThenInclude(c => c!.Translations)
-                .Include(b => b.Components).ThenInclude(c => c.Condition).ThenInclude(c => c!.Translations)
-                .Include(b => b.Images)
-                .FirstOrDefaultAsync(b => b.Id == id, ct);
+            await BuildQueries.FindWithGraphAsync(db, b => b.Id == id, ct);
 
         private static string DefaultTitle(CreateBuildDto dto) =>
             dto.Translations.First(t => string.Equals(t.Locale, Locales.Default, StringComparison.OrdinalIgnoreCase)).Title;

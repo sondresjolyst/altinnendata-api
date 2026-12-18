@@ -3,13 +3,29 @@ using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Builds
 {
+    /// <summary>
+    /// What the build list needs of one build, read without its parts and images. <see cref="Build"/> has no
+    /// navigations loaded. <see cref="Conditions"/> may repeat a condition, and the mapping keeps one of each.
+    /// </summary>
+    internal sealed record BuildListRow(
+        PcBuild Build,
+        IReadOnlyList<PcBuildTranslation> Translations,
+        BuildClass? BuildClass,
+        string? CoverImageId,
+        IReadOnlyList<ComponentCondition?> Conditions,
+        bool AllPartsHaveCondition);
+
     /// <summary>Turns a build plus its translations into the locale-resolved shapes the API returns.</summary>
     public static class BuildMapping
     {
         public static PcBuildTranslation? PickTranslation(PcBuild build, string locale) =>
-            build.Translations.FirstOrDefault(t => t.Locale == locale)
-            ?? build.Translations.FirstOrDefault(t => t.Locale == Locales.Default)
-            ?? build.Translations.FirstOrDefault();
+            PickTranslation(build.Translations, locale);
+
+        /// <summary>The translation in <paramref name="locale"/>, else in the default locale, else the first one.</summary>
+        public static PcBuildTranslation? PickTranslation(IEnumerable<PcBuildTranslation> translations, string locale) =>
+            translations.FirstOrDefault(t => t.Locale == locale)
+            ?? translations.FirstOrDefault(t => t.Locale == Locales.Default)
+            ?? translations.FirstOrDefault();
 
         public static string CategoryName(ComponentCategory? category, string locale)
         {
@@ -20,34 +36,42 @@ namespace altinnendata_api.Features.Builds
             return translation?.Name ?? category.Key;
         }
 
-        public static BuildClassRef? ClassRef(PcBuild build, string locale)
+        public static BuildClassRef? ClassRef(PcBuild build, string locale) => ClassRef(build.BuildClass, locale);
+
+        public static BuildClassRef? ClassRef(BuildClass? buildClass, string locale)
         {
-            if (build.BuildClass == null) return null;
-            var translation = BuildClasses.BuildClassEndpoints.Pick(build.BuildClass, locale);
+            if (buildClass == null) return null;
+            var translation = BuildClasses.BuildClassEndpoints.Pick(buildClass, locale);
             return new BuildClassRef(
-                build.BuildClass.Id,
-                build.BuildClass.Key,
-                translation?.Name ?? build.BuildClass.Key,
+                buildClass.Id,
+                buildClass.Key,
+                translation?.Name ?? buildClass.Key,
                 translation?.Description);
         }
 
-        public static ComponentConditionRef? ConditionRef(PcBuildComponent component, string locale)
+        public static ComponentConditionRef? ConditionRef(PcBuildComponent component, string locale) =>
+            ConditionRef(component.Condition, locale);
+
+        private static ComponentConditionRef? ConditionRef(ComponentCondition? condition, string locale)
         {
-            if (component.Condition == null) return null;
-            var translation = ComponentConditions.ComponentConditionEndpoints.Pick(component.Condition, locale);
+            if (condition == null) return null;
+            var translation = ComponentConditions.ComponentConditionEndpoints.Pick(condition, locale);
             return new ComponentConditionRef(
-                component.Condition.Id,
-                component.Condition.Key,
-                translation?.Name ?? component.Condition.Key);
+                condition.Id,
+                condition.Key,
+                translation?.Name ?? condition.Key);
         }
 
         /// <summary>The distinct conditions of the build's parts, in the conditions' own order.</summary>
         public static IReadOnlyList<ComponentConditionRef> Conditions(PcBuild build, string locale) =>
-            build.Components
-                .Where(c => c.Condition != null)
-                .GroupBy(c => c.Condition!.Id)
-                .Select(g => g.First())
-                .OrderBy(c => c.Condition!.SortOrder).ThenBy(c => c.Condition!.Id)
+            Conditions(build.Components.Select(c => c.Condition), locale);
+
+        /// <summary>The distinct conditions among <paramref name="conditions"/>, in the conditions' own order.</summary>
+        public static IReadOnlyList<ComponentConditionRef> Conditions(IEnumerable<ComponentCondition?> conditions, string locale) =>
+            conditions
+                .OfType<ComponentCondition>()
+                .DistinctBy(c => c.Id)
+                .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
                 .Select(c => ConditionRef(c, locale)!)
                 .ToList();
 
@@ -82,19 +106,29 @@ namespace altinnendata_api.Features.Builds
 
         private static string? CoverId(PcBuild build) => GalleryIds(build).FirstOrDefault();
 
-        public static BuildSummaryDto ToSummary(PcBuild build, string locale)
+        public static BuildSummaryDto ToSummary(PcBuild build, string locale) =>
+            ToSummary(new BuildListRow(
+                build,
+                build.Translations.ToList(),
+                build.BuildClass,
+                CoverId(build),
+                build.Components.Select(c => c.Condition).ToList(),
+                AllPartsHaveCondition(build)), locale);
+
+        internal static BuildSummaryDto ToSummary(BuildListRow row, string locale)
         {
-            var translation = PickTranslation(build, locale);
+            var build = row.Build;
+            var translation = PickTranslation(row.Translations, locale);
             return new BuildSummaryDto(
                 build.Id,
                 build.Slug,
                 build.Category,
                 build.Availability.ToString(),
-                ClassRef(build, locale),
+                ClassRef(row.BuildClass, locale),
                 build.PriceNok,
                 build.BuiltOn,
                 build.SoldOn,
-                CoverId(build),
+                row.CoverImageId,
                 build.Published,
                 build.SortOrder,
                 translation?.Locale ?? locale,
@@ -102,8 +136,8 @@ namespace altinnendata_api.Features.Builds
                 translation?.Summary,
                 build.CreatedAt,
                 build.UpdatedAt,
-                Conditions(build, locale),
-                AllPartsHaveCondition(build));
+                Conditions(row.Conditions, locale),
+                row.AllPartsHaveCondition);
         }
 
         public static BuildDetailDto ToDetail(PcBuild build, string locale)
