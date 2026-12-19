@@ -41,6 +41,17 @@ namespace altinnendata_api.Features.Articles
             }
         }
 
+        /// <summary>The sections a visitor sees: only those with <c>visible</c> set to true. The editor keeps the others.</summary>
+        public static JsonElement VisibleSections(JsonElement sections)
+        {
+            if (sections.ValueKind != JsonValueKind.Array) return sections;
+            var visible = sections.EnumerateArray()
+                .Where(s => s.ValueKind == JsonValueKind.Object
+                    && s.TryGetProperty("visible", out var flag) && flag.ValueKind == JsonValueKind.True)
+                .ToList();
+            return JsonSerializer.SerializeToElement(visible);
+        }
+
         internal static ArticleSummaryDto ToSummary(ArticleRow article, string locale)
         {
             var translation = article.Translations.FirstOrDefault(t => t.Locale == locale)
@@ -55,7 +66,7 @@ namespace altinnendata_api.Features.Articles
         /// <summary>The detail in the locale of <paramref name="translation"/>. The article must be published.</summary>
         internal static ArticleDetailDto ToDetail(ArticleRow article, ArticleTranslationRow translation) =>
             new(article.Id, article.Slug, translation.Locale, translation.Title, translation.Summary,
-                article.CoverImageId, ParseSections(translation.SectionsJson),
+                article.CoverImageId, VisibleSections(ParseSections(translation.SectionsJson)),
                 article.PublishedAt ?? article.UpdatedAt, article.UpdatedAt, LocalesOf(article.Translations));
 
         internal static ArticleAdminDto ToAdmin(ArticleRow article) =>

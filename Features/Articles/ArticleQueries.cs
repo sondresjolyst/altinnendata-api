@@ -84,10 +84,11 @@ namespace altinnendata_api.Features.Articles
         {
             public void Map(IEndpointRouteBuilder app)
             {
-                var group = app.MapGroup("/api/articles").AllowAnonymous();
-                group.MapGet("", GetAll);
+                // AllowAnonymous goes on the public routes only. On the group it would override the admin policy of the edit route.
+                var group = app.MapGroup("/api/articles");
+                group.MapGet("", GetAll).AllowAnonymous();
                 group.MapGet("{id:int}/edit", GetForEdit).RequireAuthorization(Policies.Admin);
-                group.MapGet("{slug}", GetBySlug);
+                group.MapGet("{slug}", GetBySlug).AllowAnonymous();
             }
         }
     }

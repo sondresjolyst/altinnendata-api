@@ -103,19 +103,69 @@ public class ArticleQueryTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(3, list.Count);
     }
 
+    /// <summary>Keeps the text of every command a context sends.</summary>
+    private sealed class SqlLog : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public List<string> Commands { get; } = [];
+
+        public override System.Data.Common.DbCommand CommandInitialized(
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEndEventData eventData, System.Data.Common.DbCommand result)
+        {
+            Commands.Add(result.CommandText);
+            return result;
+        }
+    }
+
     [Fact]
-    public async Task List_ReadsAtMostOneRowPerTranslation()
+    public async Task List_DoesNotSelectTheBodies()
     {
         await using var seed = await SeedListAsync(postgres);
-        var counter = new RowCounter();
+        var log = new SqlLog();
         await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
             .UseNpgsql(seed.Database.GetConnectionString())
-            .AddInterceptors(counter)
+            .AddInterceptors(log)
             .Options);
 
         await ListAsync(Admin, db, "no", all: true);
+        await ListAsync(Anonymous, db, "no");
 
-        Assert.InRange(counter.Rows, 1, 7);
+        Assert.NotEmpty(log.Commands);
+        Assert.All(log.Commands, sql => Assert.DoesNotContain("SectionsJson", sql));
+    }
+
+    [Fact]
+    public async Task Locales_FollowTheSupportedOrder_WhateverOrderTheyWereSaved()
+    {
+        await using var db = await postgres.NewContextAsync();
+        db.Articles.Add(Make("reversed", true, DateTime.UtcNow, Tr("en", "English"), Tr("no", "Norsk")));
+        await db.SaveChangesAsync(Ct);
+
+        var list = await ListAsync(Anonymous, db, "en");
+        var detail = await LookupAsync(db, "reversed", "en");
+
+        Assert.Equal(["no", "en"], list.Single().Locales);
+        Assert.Equal(["no", "en"], detail.Article!.Locales);
+    }
+
+    [Fact]
+    public async Task Lookup_LeavesOutHiddenSections_ButEditKeepsThem()
+    {
+        await using var db = await postgres.NewContextAsync();
+        const string sections = """
+            [{"id":"a","type":"text","visible":true,"body":"Shown"},
+             {"id":"b","type":"text","visible":false,"body":"Hidden"},
+             {"id":"c","type":"text","body":"No flag"}]
+            """;
+        var article = Make("mixed", true, DateTime.UtcNow, Tr("no", "Blandet", sections));
+        db.Articles.Add(article);
+        await db.SaveChangesAsync(Ct);
+
+        var found = await LookupAsync(db, "mixed", "no");
+        var admin = Assert.IsType<Ok<ArticleAdminDto>>(await ArticleQueries.GetForEdit(article.Id, db, Ct)).Value!;
+
+        Assert.Equal(1, found.Article!.Sections.GetArrayLength());
+        Assert.Equal("Shown", found.Article.Sections[0].GetProperty("body").GetString());
+        Assert.Equal(3, admin.Translations[0].Sections.GetArrayLength());
     }
 
     [Fact]
