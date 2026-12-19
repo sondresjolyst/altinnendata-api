@@ -77,5 +77,31 @@ namespace altinnendata_api.Models
         public string? Details { get; set; }
 
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+        /// <summary>The name and details in the other locales. <see cref="Name"/> and <see cref="Details"/> hold the default locale.</summary>
+        public ICollection<ComponentPartTranslation> Translations { get; set; } = [];
+    }
+
+    /// <summary>A catalog part's text in one locale other than the default. A null field falls back to the part's own.</summary>
+    public class ComponentPartTranslation
+    {
+        [Key]
+        public int Id { get; set; }
+
+        [Required]
+        public int ComponentPartId { get; set; }
+
+        [ForeignKey(nameof(ComponentPartId))]
+        public ComponentPart? ComponentPart { get; set; }
+
+        [Required]
+        [MaxLength(10)]
+        public required string Locale { get; set; }
+
+        [MaxLength(160)]
+        public string? Name { get; set; }
+
+        [MaxLength(300)]
+        public string? Details { get; set; }
     }
 }

@@ -1,4 +1,5 @@
 using altinnendata_api.Constants;
+using altinnendata_api.Features.Components;
 using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Builds
@@ -79,13 +80,21 @@ namespace altinnendata_api.Features.Builds
         public static bool AllPartsHaveCondition(PcBuild build) =>
             build.Components.Count > 0 && build.Components.All(c => c.ComponentConditionId != null);
 
+        /// <summary>
+        /// The line in <paramref name="locale"/>. Each field is the first one set of: the line's translation, the line's
+        /// own text, the catalog part's translation and the catalog part's own text.
+        /// </summary>
         public static BuildComponentDto ToComponentDto(PcBuildComponent component, string locale)
         {
             var category = component.ComponentPart?.Category ?? component.ComponentCategory;
-            var name = component.Name
-                ?? (component.ComponentPart == null
+            var part = component.ComponentPart;
+            var lineText = component.Translations.FirstOrDefault(t => t.Locale == locale);
+            var partText = part?.Translations.FirstOrDefault(t => t.Locale == locale);
+            var name = lineText?.Name
+                ?? component.Name
+                ?? (part == null
                     ? string.Empty
-                    : string.Join(' ', new[] { component.ComponentPart.Manufacturer?.Name, component.ComponentPart.Name }
+                    : string.Join(' ', new[] { part.Manufacturer?.Name, partText?.Name ?? part.Name }
                         .Where(s => !string.IsNullOrWhiteSpace(s))));
 
             return new BuildComponentDto(
@@ -96,9 +105,13 @@ namespace altinnendata_api.Features.Builds
                 category == null ? null : CategoryName(category, locale),
                 component.ComponentPart?.Manufacturer?.Name,
                 name,
-                component.Details ?? component.ComponentPart?.Details,
+                lineText?.Details ?? component.Details ?? partText?.Details ?? part?.Details,
                 ConditionRef(component, locale),
-                component.SortOrder);
+                component.SortOrder,
+                component.Translations
+                    .OrderBy(t => t.Locale)
+                    .Select(t => new PartTranslationDto(t.Locale, t.Name, t.Details))
+                    .ToList());
         }
 
         private static List<string> GalleryIds(PcBuild build) =>

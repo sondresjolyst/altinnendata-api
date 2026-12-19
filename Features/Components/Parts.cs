@@ -14,6 +14,7 @@ namespace altinnendata_api.Features.Components
                 .AsNoTracking()
                 .Include(p => p.Category)
                 .Include(p => p.Manufacturer)
+                .Include(p => p.Translations.OrderBy(t => t.Id))
                 .AsQueryable();
 
             if (categoryId.HasValue)
@@ -49,6 +50,7 @@ namespace altinnendata_api.Features.Components
                 Name = name,
                 Details = string.IsNullOrWhiteSpace(body.Details) ? null : body.Details.Trim()
             };
+            ApplyTranslations(part, body);
 
             db.ComponentParts.Add(part);
             await db.SaveChangesAsync(ct);
@@ -58,7 +60,7 @@ namespace altinnendata_api.Features.Components
 
         public static async Task<IResult> Update(int id, PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
-            var part = await db.ComponentParts.FindAsync([id], ct);
+            var part = await db.ComponentParts.Include(p => p.Translations).FirstOrDefaultAsync(p => p.Id == id, ct);
             if (part == null) return TypedResults.NotFound();
 
             if (!await db.ComponentCategories.AnyAsync(c => c.Id == body.CategoryId, ct))
@@ -74,6 +76,7 @@ namespace altinnendata_api.Features.Components
             part.ManufacturerId = body.ManufacturerId;
             part.Name = name;
             part.Details = string.IsNullOrWhiteSpace(body.Details) ? null : body.Details.Trim();
+            if (body.Translations != null) ReplaceTranslations(part, body.Translations, db);
 
             await db.SaveChangesAsync(ct);
             return TypedResults.Ok(ToDto(await LoadAsync(part.Id, db, ct)));
@@ -89,11 +92,42 @@ namespace altinnendata_api.Features.Components
             return TypedResults.NoContent();
         }
 
+        /// <summary>
+        /// Updates the stored translations in place, by locale, so a locale that stays never has a deleted and a new
+        /// row in one save, which the unique index on part and locale could refuse.
+        /// </summary>
+        private static void ReplaceTranslations(ComponentPart part, List<PartTranslationDto> input, ApplicationDbContext db)
+        {
+            var wanted = PartTranslationRules.Normalize(input).ToDictionary(t => t.Locale);
+            foreach (var stored in part.Translations.ToList())
+            {
+                if (wanted.Remove(stored.Locale, out var t))
+                {
+                    stored.Name = t.Name;
+                    stored.Details = t.Details;
+                }
+                else
+                {
+                    db.ComponentPartTranslations.Remove(stored);
+                    part.Translations.Remove(stored);
+                }
+            }
+            foreach (var t in wanted.Values)
+                part.Translations.Add(new ComponentPartTranslation { Locale = t.Locale, Name = t.Name, Details = t.Details });
+        }
+
+        private static void ApplyTranslations(ComponentPart part, PartInput body)
+        {
+            foreach (var t in PartTranslationRules.Normalize(body.Translations))
+                part.Translations.Add(new ComponentPartTranslation { Locale = t.Locale, Name = t.Name, Details = t.Details });
+        }
+
         private static async Task<ComponentPart> LoadAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
             await db.ComponentParts
                 .AsNoTracking()
                 .Include(p => p.Category)
                 .Include(p => p.Manufacturer)
+                .Include(p => p.Translations.OrderBy(t => t.Id))
                 .FirstAsync(p => p.Id == id, ct);
 
         internal static PartDto ToDto(ComponentPart part) => new(
@@ -103,7 +137,8 @@ namespace altinnendata_api.Features.Components
             part.ManufacturerId,
             part.Manufacturer?.Name,
             part.Name,
-            part.Details);
+            part.Details,
+            part.Translations.Select(t => new PartTranslationDto(t.Locale, t.Name, t.Details)).ToList());
 
         public class Endpoints : IEndpoint
         {

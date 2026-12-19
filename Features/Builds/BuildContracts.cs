@@ -1,5 +1,6 @@
 using FluentValidation;
 using altinnendata_api.Constants;
+using altinnendata_api.Features.Components;
 
 namespace altinnendata_api.Features.Builds
 {
@@ -19,6 +20,9 @@ namespace altinnendata_api.Features.Builds
         public string? Name { get; set; }
         public string? Details { get; set; }
         public int SortOrder { get; set; }
+
+        /// <summary>The line's name and details in the other locales. A line is stored anew on every save, so null stores none.</summary>
+        public List<PartTranslationDto>? Translations { get; set; }
     }
 
     public class CreateBuildDto
@@ -58,7 +62,8 @@ namespace altinnendata_api.Features.Builds
         string Name,
         string? Details,
         ComponentConditionRef? Condition,
-        int SortOrder);
+        int SortOrder,
+        IReadOnlyList<PartTranslationDto> Translations);
 
     /// <summary>List item: one locale's text plus the structured fields.</summary>
     public record BuildSummaryDto(
@@ -186,6 +191,8 @@ namespace altinnendata_api.Features.Builds
             {
                 c.RuleFor(x => x.Name).MaximumLength(200);
                 c.RuleFor(x => x.Details).MaximumLength(300);
+                c.RuleFor(x => x.Translations).Must(PartTranslationRules.UniqueLocales).WithMessage(PartTranslationRules.DuplicateLocaleMessage);
+                c.RuleForEach(x => x.Translations).ChildRules(t => PartTranslationRules.Item(t, nameLength: 200));
                 c.RuleFor(x => x)
                     .Must(x => x.ComponentPartId.HasValue || !string.IsNullOrWhiteSpace(x.Name))
                     .WithMessage("A component needs either a catalog part or a name.");

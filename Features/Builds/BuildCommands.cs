@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using altinnendata_api.Constants;
+using altinnendata_api.Features.Components;
 using altinnendata_api.Features.Shop;
 using altinnendata_api.Helpers;
 using altinnendata_api.Infrastructure;
@@ -228,7 +229,10 @@ namespace altinnendata_api.Features.Builds
                     ComponentConditionId = input.ComponentConditionId,
                     Name = string.IsNullOrWhiteSpace(input.Name) ? null : input.Name.Trim(),
                     Details = string.IsNullOrWhiteSpace(input.Details) ? null : input.Details.Trim(),
-                    SortOrder = order++
+                    SortOrder = order++,
+                    Translations = PartTranslationRules.Normalize(input.Translations)
+                        .Select(t => new PcBuildComponentTranslation { Locale = t.Locale, Name = t.Name, Details = t.Details })
+                        .ToList()
                 });
             }
         }

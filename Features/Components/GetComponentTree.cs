@@ -23,6 +23,7 @@ namespace altinnendata_api.Features.Components
                 .AsNoTracking()
                 .Include(p => p.Category)
                 .Include(p => p.Manufacturer)
+                .Include(p => p.Translations.OrderBy(t => t.Id))
                 .OrderBy(p => p.Manufacturer!.Name)
                 .ThenBy(p => p.Name)
                 .ToListAsync(ct);

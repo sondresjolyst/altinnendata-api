@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261219121253_AddFaq";
+    public override string LastMigrationId => "20261219203324_AddPartTranslations";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -933,6 +933,38 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("ComponentParts");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.ComponentPartTranslation", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int>("ComponentPartId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Details")
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)");
+
+                b.Property<string>("Locale")
+                    .IsRequired()
+                    .HasMaxLength(10)
+                    .HasColumnType("character varying(10)");
+
+                b.Property<string>("Name")
+                    .HasMaxLength(160)
+                    .HasColumnType("character varying(160)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ComponentPartId", "Locale")
+                    .IsUnique();
+
+                b.ToTable("ComponentPartTranslations");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.Enquiry", b =>
             {
                 var id = b.Property<int>("Id")
@@ -1199,6 +1231,38 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("PcBuildId");
 
                 b.ToTable("PcBuildComponents");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.PcBuildComponentTranslation", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Details")
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)");
+
+                b.Property<string>("Locale")
+                    .IsRequired()
+                    .HasMaxLength(10)
+                    .HasColumnType("character varying(10)");
+
+                b.Property<string>("Name")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<int>("PcBuildComponentId")
+                    .HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.HasIndex("PcBuildComponentId", "Locale")
+                    .IsUnique();
+
+                b.ToTable("PcBuildComponentTranslations");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.PcBuildImage", b =>
@@ -1996,6 +2060,17 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Manufacturer");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.ComponentPartTranslation", b =>
+            {
+                b.HasOne("altinnendata_api.Models.ComponentPart", "ComponentPart")
+                    .WithMany("Translations")
+                    .HasForeignKey("ComponentPartId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("ComponentPart");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.Enquiry", b =>
             {
                 b.HasOne("altinnendata_api.Models.User", "AssignedUser")
@@ -2062,6 +2137,17 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Condition");
 
                 b.Navigation("PcBuild");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.PcBuildComponentTranslation", b =>
+            {
+                b.HasOne("altinnendata_api.Models.PcBuildComponent", "PcBuildComponent")
+                    .WithMany("Translations")
+                    .HasForeignKey("PcBuildComponentId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("PcBuildComponent");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.PcBuildImage", b =>
@@ -2151,6 +2237,11 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Translations");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.ComponentPart", b =>
+            {
+                b.Navigation("Translations");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.FaqItem", b =>
             {
                 b.Navigation("Translations");
@@ -2162,6 +2253,11 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 b.Navigation("Images");
 
+                b.Navigation("Translations");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.PcBuildComponent", b =>
+            {
                 b.Navigation("Translations");
             });
 
