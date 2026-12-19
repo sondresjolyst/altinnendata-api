@@ -22,6 +22,7 @@ namespace altinnendata_api.Models
         public DbSet<PcBuild> PcBuilds { get; set; }
         public DbSet<PcBuildTranslation> PcBuildTranslations { get; set; }
         public DbSet<PcBuildComponent> PcBuildComponents { get; set; }
+        public DbSet<PcBuildComponentTranslation> PcBuildComponentTranslations { get; set; }
         public DbSet<PcBuildImage> PcBuildImages { get; set; }
         public DbSet<Article> Articles { get; set; }
         public DbSet<ArticleTranslation> ArticleTranslations { get; set; }
@@ -37,6 +38,7 @@ namespace altinnendata_api.Models
         public DbSet<ComponentCategoryTranslation> ComponentCategoryTranslations { get; set; }
         public DbSet<ComponentManufacturer> ComponentManufacturers { get; set; }
         public DbSet<ComponentPart> ComponentParts { get; set; }
+        public DbSet<ComponentPartTranslation> ComponentPartTranslations { get; set; }
         public DbSet<ContentImage> ContentImages { get; set; }
         public DbSet<ContentImageVariant> ContentImageVariants { get; set; }
         public DbSet<DailyStatSnapshot> DailyStatSnapshots { get; set; }
@@ -379,6 +381,26 @@ namespace altinnendata_api.Models
                 .HasOne(t => t.ComponentCategory)
                 .WithMany(c => c.Translations)
                 .HasForeignKey(t => t.ComponentCategoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ComponentPartTranslation>()
+                .HasIndex(t => new { t.ComponentPartId, t.Locale })
+                .IsUnique();
+
+            modelBuilder.Entity<ComponentPartTranslation>()
+                .HasOne(t => t.ComponentPart)
+                .WithMany(p => p.Translations)
+                .HasForeignKey(t => t.ComponentPartId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<PcBuildComponentTranslation>()
+                .HasIndex(t => new { t.PcBuildComponentId, t.Locale })
+                .IsUnique();
+
+            modelBuilder.Entity<PcBuildComponentTranslation>()
+                .HasOne(t => t.PcBuildComponent)
+                .WithMany(c => c.Translations)
+                .HasForeignKey(t => t.PcBuildComponentId)
                 .OnDelete(DeleteBehavior.Cascade);
 
             modelBuilder.Entity<ComponentManufacturer>()
