@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Moq;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Models;
@@ -14,7 +15,10 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly ChangeSource Admin = ChangeSource.Admin("admin-1");
 
-    private static ContentVersionService ServiceOn(ApplicationDbContext db) => new(db, CreateImageService(db));
+    private static ContentVersionService ServiceOn(ApplicationDbContext db) => ServiceWith(db, CreateImageService(db));
+
+    private static ContentVersionService ServiceWith(ApplicationDbContext db, IContentImageService images, ListLogger<ContentVersionService>? logger = null) =>
+        new(db, images, TimeProvider.System, logger ?? new ListLogger<ContentVersionService>());
 
     /// <summary>The caller's sequence: transaction, lock, add, save, commit. Returns the number it got.</summary>
     private static async Task<int> Record(
@@ -215,6 +219,28 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
         Assert.True(await db.ContentImages.AnyAsync(i => i.Id == dropped, Ct));
     }
 
+
+    [Fact]
+    public async Task AFailedImageCleanup_DoesNotFailTheCommittedSave()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var image = await NewImageAsync(db);
+        var images = new Mock<IContentImageService>();
+        images.Setup(i => i.DeleteOrphansAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("disk gone"));
+        var logger = new ListLogger<ContentVersionService>();
+
+        var result = await ServiceWith(db, images.Object, logger).RunVersionedAsync(
+            "faq", 9, "update", Admin, "Edited",
+            _ => Task.FromResult(new VersionSnapshot(new { title = "Before" }, [])),
+            _ => Task.FromResult(new VersionedChange<string>("ok", [image])),
+            Ct);
+
+        Assert.Equal("ok", result);
+        Assert.Equal(1, await db.ContentVersions.CountAsync(v => v.EntityId == 9, Ct));
+        Assert.Contains(logger.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Error && e.Exception is IOException);
+        images.Verify(i => i.DeleteOrphansAsync(It.IsAny<IEnumerable<string>>(), CancellationToken.None), Times.Once);
+    }
     [Fact]
     public async Task TheSummary_IsTrimmedOnATextElementBoundary()
     {

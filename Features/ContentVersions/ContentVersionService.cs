@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Models;
 
@@ -21,7 +22,8 @@ namespace altinnendata_api.Features.ContentVersions
     /// For a create, save the new item first inside the transaction to get its id, then lock that id and add the
     /// create version, then save again and commit.
     /// </summary>
-    public class ContentVersionService(ApplicationDbContext db, IContentImageService images)
+    public class ContentVersionService(
+        ApplicationDbContext db, IContentImageService images, TimeProvider time, ILogger<ContentVersionService> logger)
     {
         public const int KeepPerItem = 50;
         private const int MaxSummaryLength = 500;
@@ -46,6 +48,7 @@ namespace altinnendata_api.Features.ContentVersions
         /// Adds the next version of the item to the context without saving, and marks versions beyond the newest
         /// <see cref="KeepPerItem"/> for deletion. Call it after <see cref="LockAsync"/>.
         /// Returns the image ids of the pruned versions, for <c>DeleteOrphansAsync</c> after the commit.
+        /// Call it once per item per transaction.
         /// </summary>
         public async Task<IReadOnlyList<string>> AddAsync(
             string entityType, int entityId, string action, object snapshot, IEnumerable<string> imageIds,
@@ -72,7 +75,7 @@ namespace altinnendata_api.Features.ContentVersions
                 Source = source.Kind,
                 UserId = source.UserId,
                 ClientName = source.ClientName,
-                CreatedAt = DateTime.UtcNow,
+                CreatedAt = time.GetUtcNow().UtcDateTime,
                 Summary = Trim(summary),
                 Snapshot = JsonSerializer.Serialize(snapshot, SnapshotOptions),
                 Images = imageIds.Distinct(StringComparer.Ordinal)
@@ -116,7 +119,17 @@ namespace altinnendata_api.Features.ContentVersions
 
             var orphans = pruned.Concat(change.DroppedImageIds).Distinct(StringComparer.Ordinal).ToList();
             if (orphans.Count > 0)
-                await images.DeleteOrphansAsync(orphans, ct);
+            {
+                // The change is committed, so a failed cleanup must not fail it. The orphans stay until the next cleanup.
+                try
+                {
+                    await images.DeleteOrphansAsync(orphans, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Image cleanup failed after a committed {EntityType} {EntityId} version", entityType, entityId);
+                }
+            }
             return change.Result;
         }
 
