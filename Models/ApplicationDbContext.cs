@@ -305,6 +305,9 @@ namespace altinnendata_api.Models
                 .Property(v => v.Snapshot)
                 .HasColumnType("jsonb");
 
+            modelBuilder.Entity<ContentVersion>()
+                .HasIndex(v => v.CreatedAt);
+
             modelBuilder.Entity<ContentVersionImage>()
                 .HasKey(i => new { i.ContentVersionId, i.ContentImageId });
 
@@ -318,7 +321,7 @@ namespace altinnendata_api.Models
                 .HasOne(i => i.ContentImage)
                 .WithMany()
                 .HasForeignKey(i => i.ContentImageId)
-                .OnDelete(DeleteBehavior.Cascade);
+                .OnDelete(DeleteBehavior.Restrict);
 
             modelBuilder.Entity<ArticleSlugRedirect>()
                 .HasOne(r => r.Article)

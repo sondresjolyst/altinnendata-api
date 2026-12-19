@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261219183646_AddContentVersions";
+    public override string LastMigrationId => "20261219192709_AddContentVersions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1015,6 +1015,8 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(450)");
 
                 b.HasKey("Id");
+
+                b.HasIndex("CreatedAt");
 
                 b.HasIndex("EntityType", "EntityId", "Number")
                     .IsUnique();
@@ -2149,7 +2151,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "ContentImage")
                     .WithMany()
                     .HasForeignKey("ContentImageId")
-                    .OnDelete(DeleteBehavior.Cascade)
+                    .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
 
                 b.HasOne("altinnendata_api.Models.ContentVersion", "ContentVersion")

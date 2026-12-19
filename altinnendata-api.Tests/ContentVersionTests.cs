@@ -7,19 +7,29 @@ using Xunit;
 
 namespace altinnendata_api.Tests;
 
-/// <summary>Content versions: numbering, concurrent writers, pruning past 50 and the images a kept version holds.</summary>
+/// <summary>Content versions: numbering, the item lock, pruning past 50, the caller's transaction and the images a kept version holds.</summary>
 [Collection("postgres")]
 public class ContentVersionTests(PostgresDatabase postgres) : TestBase
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly ChangeSource Admin = ChangeSource.Admin("admin-1");
 
-    private static ContentVersionService ServiceOn(ApplicationDbContext db) =>
-        new(db, CreateImageService(db), TimeProvider.System);
+    private static ContentVersionService ServiceOn(ApplicationDbContext db) => new(db, CreateImageService(db));
 
-    private static Task<ContentVersion> Record(
-        ContentVersionService service, int entityId, string[]? images = null, string entityType = "article") =>
-        service.RecordAsync(entityType, entityId, "update", new { title = "T" }, images ?? [], Admin, "Edited", Ct);
+    /// <summary>The caller's sequence: transaction, lock, add, save, commit. Returns the number it got.</summary>
+    private static async Task<int> Record(
+        ApplicationDbContext db, int entityId, string[]? images = null, string entityType = ContentEntityTypes.Article)
+    {
+        var service = ServiceOn(db);
+        await using var transaction = await db.Database.BeginTransactionAsync(Ct);
+        await service.LockAsync(entityType, entityId, Ct);
+        await service.AddAsync(entityType, entityId, ContentActions.Update, new { title = "T" }, images ?? [], Admin, "Edited", Ct);
+        await db.SaveChangesAsync(Ct);
+        await transaction.CommitAsync(Ct);
+        return await db.ContentVersions
+            .Where(v => v.EntityType == entityType && v.EntityId == entityId)
+            .MaxAsync(v => v.Number, Ct);
+    }
 
     private static async Task<string> NewImageAsync(ApplicationDbContext db)
     {
@@ -33,13 +43,12 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     public async Task NumbersIncreaseFromOne_PerItem()
     {
         await using var db = await postgres.NewContextAsync();
-        var service = ServiceOn(db);
 
-        Assert.Equal(1, (await Record(service, 1)).Number);
-        Assert.Equal(2, (await Record(service, 1)).Number);
-        Assert.Equal(1, (await Record(service, 2)).Number);
-        Assert.Equal(1, (await Record(service, 1, entityType: "faq")).Number);
-        Assert.Equal(3, (await Record(service, 1)).Number);
+        Assert.Equal(1, await Record(db, 1));
+        Assert.Equal(2, await Record(db, 1));
+        Assert.Equal(1, await Record(db, 2));
+        Assert.Equal(1, await Record(db, 1, entityType: ContentEntityTypes.Faq));
+        Assert.Equal(3, await Record(db, 1));
     }
 
     [Fact]
@@ -47,10 +56,16 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
         var image = await NewImageAsync(db);
+        var service = ServiceOn(db);
 
-        await ServiceOn(db).RecordAsync(
-            "faq", 7, "create", new { title = "Hei", count = 2 }, [image, image],
-            ChangeSource.Mcp("u-1", "Claude"), "Created", Ct);
+        await using (var transaction = await db.Database.BeginTransactionAsync(Ct))
+        {
+            await service.LockAsync("faq", 7, Ct);
+            await service.AddAsync("faq", 7, "create", new { Title = "Hei", Count = 2 }, [image, image],
+                ChangeSource.Mcp("u-1", "Claude"), "Created", Ct);
+            await db.SaveChangesAsync(Ct);
+            await transaction.CommitAsync(Ct);
+        }
 
         await using var read = postgres.NewContextOn(db);
         var stored = await read.ContentVersions.Include(v => v.Images).SingleAsync(Ct);
@@ -64,89 +79,156 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task ConcurrentRecordsForOneItem_GetDifferentNumbers()
+    public async Task LockAndAdd_NeedATransaction()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = ServiceOn(db);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.LockAsync("article", 1, Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.AddAsync("article", 1, "update", new { }, [], Admin, "x", Ct));
+    }
+
+    [Fact]
+    public async Task AWriterWaitsForTheItemLock_ThenGetsTheNextNumber()
     {
         await using var seed = await postgres.NewContextAsync();
         await using var a = postgres.NewContextOn(seed);
         await using var b = postgres.NewContextOn(seed);
 
-        var results = await Task.WhenAll(
-            Task.Run(() => Record(ServiceOn(a), 5), Ct),
-            Task.Run(() => Record(ServiceOn(b), 5), Ct));
+        var serviceB = ServiceOn(b);
+        await using var transactionB = await b.Database.BeginTransactionAsync(Ct);
+        await serviceB.LockAsync("article", 5, Ct);
 
-        Assert.Equal([1, 2], results.Select(r => r.Number).Order());
-        Assert.Equal(2, await seed.ContentVersions.CountAsync(Ct));
-    }
+        var writerA = Task.Run(() => Record(a, 5), Ct);
+        var finished = await Task.WhenAny(writerA, Task.Delay(TimeSpan.FromSeconds(2), Ct));
+        Assert.NotSame(writerA, finished);
 
-    [Fact]
-    public async Task ManyConcurrentRecords_AllLand()
-    {
-        await using var seed = await postgres.NewContextAsync();
-        var contexts = Enumerable.Range(0, 4).Select(_ => postgres.NewContextOn(seed)).ToList();
-        try
-        {
-            var results = await Task.WhenAll(contexts.Select(c => Task.Run(() => Record(ServiceOn(c), 9), Ct)));
-            Assert.Equal([1, 2, 3, 4], results.Select(r => r.Number).Order());
-        }
-        finally
-        {
-            foreach (var c in contexts)
-                await c.DisposeAsync();
-        }
-    }
+        await serviceB.AddAsync("article", 5, "update", new { }, [], Admin, "B", Ct);
+        await b.SaveChangesAsync(Ct);
+        await transactionB.CommitAsync(Ct);
 
-    [Fact]
-    public async Task The51stRecord_PrunesTheOldest_AndKeepsImagesOthersStillUse()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var service = ServiceOn(db);
-        var onlyOld = await NewImageAsync(db);
-        var shared = await NewImageAsync(db);
-        var onNewer = await NewImageAsync(db);
-
-        await Record(service, 3, [onlyOld, shared]);
-        await Record(service, 3, [onNewer]);
-        for (var i = 3; i <= 49; i++)
-            await Record(service, 3, i == 10 ? [shared] : []);
-        Assert.Equal(49, await db.ContentVersions.CountAsync(Ct));
-
-        await Record(service, 3);
-        await Record(service, 3);
-
-        Assert.Equal(50, await db.ContentVersions.CountAsync(Ct));
-        Assert.Equal(2, await db.ContentVersions.MinAsync(v => v.Number, Ct));
-        Assert.False(await db.ContentImages.AnyAsync(i => i.Id == onlyOld, Ct));
-        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == shared, Ct));
-        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == onNewer, Ct));
-        Assert.Equal(0, await db.ContentVersionImages.CountAsync(i => i.ContentImageId == onlyOld, Ct));
+        Assert.Equal(2, await writerA);
+        Assert.Equal([1, 2], await seed.ContentVersions.OrderBy(v => v.Number).Select(v => v.Number).ToListAsync(Ct));
+        Assert.Equal("B", (await seed.ContentVersions.SingleAsync(v => v.Number == 1, Ct)).Summary);
     }
 
     [Fact]
     public async Task PruningOneItem_LeavesOtherItemsAlone()
     {
         await using var db = await postgres.NewContextAsync();
-        var service = ServiceOn(db);
-        await Record(service, 2);
+        await Record(db, 2);
         for (var i = 0; i < 52; i++)
-            await Record(service, 1);
+            await Record(db, 1);
 
         Assert.Equal(50, await db.ContentVersions.CountAsync(v => v.EntityId == 1, Ct));
         Assert.Equal(1, await db.ContentVersions.CountAsync(v => v.EntityId == 2, Ct));
     }
 
     [Fact]
+    public async Task The51stVersion_PrunesTheOldest_AndReturnsItsImages()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var onlyOld = await NewImageAsync(db);
+        var shared = await NewImageAsync(db);
+        var onNewer = await NewImageAsync(db);
+        var service = ServiceOn(db);
+
+        await Record(db, 3, [onlyOld, shared]);
+        await Record(db, 3, [onNewer]);
+        for (var i = 3; i <= 49; i++)
+            await Record(db, 3, i == 10 ? [shared] : []);
+        Assert.Equal(49, await db.ContentVersions.CountAsync(v => v.EntityId == 3, Ct));
+        await Record(db, 3);
+        Assert.Equal(50, await db.ContentVersions.CountAsync(v => v.EntityId == 3, Ct));
+
+        IReadOnlyList<string> pruned;
+        await using (var transaction = await db.Database.BeginTransactionAsync(Ct))
+        {
+            await service.LockAsync("article", 3, Ct);
+            pruned = await service.AddAsync("article", 3, "update", new { }, [], Admin, "51st", Ct);
+            await db.SaveChangesAsync(Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        Assert.Equal(50, await db.ContentVersions.CountAsync(v => v.EntityId == 3, Ct));
+        Assert.Equal(2, await db.ContentVersions.Where(v => v.EntityId == 3).MinAsync(v => v.Number, Ct));
+        Assert.Equal(new[] { onlyOld, shared }.Order(), pruned.Order());
+
+        await CreateImageService(db).DeleteOrphansAsync(pruned, Ct);
+        Assert.False(await db.ContentImages.AnyAsync(i => i.Id == onlyOld, Ct));
+        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == shared, Ct));
+        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == onNewer, Ct));
+    }
+
+    [Fact]
     public async Task AnImageOnlyAKeptVersionReferences_SurvivesDeleteOrphans()
     {
         await using var db = await postgres.NewContextAsync();
-        var images = CreateImageService(db);
         var held = await NewImageAsync(db);
         var loose = await NewImageAsync(db);
-        await Record(ServiceOn(db), 4, [held]);
+        await Record(db, 4, [held]);
 
-        await images.DeleteOrphansAsync([held, loose], Ct);
+        await CreateImageService(db).DeleteOrphansAsync([held, loose], Ct);
 
         Assert.True(await db.ContentImages.AnyAsync(i => i.Id == held, Ct));
         Assert.False(await db.ContentImages.AnyAsync(i => i.Id == loose, Ct));
+    }
+
+    [Fact]
+    public async Task AFailedCallerSave_LeavesNoVersion()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = ServiceOn(db);
+        await using var other = postgres.NewContextOn(db);
+        var taken = await NewImageAsync(other);
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => service.RunVersionedAsync(
+            "article", 6, "update", Admin, "Edited",
+            _ => Task.FromResult(new VersionSnapshot(new { title = "Before" }, [])),
+            _ =>
+            {
+                db.ContentImages.Add(new ContentImage { Id = taken, FileName = "a.png", ContentType = "image/png", StoredPath = "a.png" });
+                return Task.FromResult(new VersionedChange<int>(1, []));
+            },
+            Ct));
+
+        await using var read = postgres.NewContextOn(db);
+        Assert.Equal(0, await read.ContentVersions.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task RunVersioned_SavesTheVersionAndTheChangeTogether_AndKeepsImagesAVersionHolds()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var dropped = await NewImageAsync(db);
+        var service = ServiceOn(db);
+
+        var result = await service.RunVersionedAsync(
+            "faq", 8, "update", Admin, "Edited",
+            _ => Task.FromResult(new VersionSnapshot(new { title = "Before" }, [dropped])),
+            _ => Task.FromResult(new VersionedChange<string>("ok", [dropped])),
+            Ct);
+
+        Assert.Equal("ok", result);
+        Assert.Equal(1, await db.ContentVersions.CountAsync(Ct));
+        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == dropped, Ct));
+    }
+
+    [Fact]
+    public async Task TheSummary_IsTrimmedOnATextElementBoundary()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = ServiceOn(db);
+        var summary = new string('a', 499) + "\U0001F600";
+
+        await using var transaction = await db.Database.BeginTransactionAsync(Ct);
+        await service.LockAsync("article", 1, Ct);
+        await service.AddAsync("article", 1, "update", new { }, [], Admin, summary, Ct);
+        await db.SaveChangesAsync(Ct);
+        await transaction.CommitAsync(Ct);
+
+        Assert.Equal(new string('a', 499), (await db.ContentVersions.SingleAsync(Ct)).Summary);
     }
 
     [Fact]

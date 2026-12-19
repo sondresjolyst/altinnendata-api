@@ -1,87 +1,140 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.ContentVersions
 {
-    /// <summary>Stores a version of an article or FAQ item and keeps the newest <see cref="KeepPerItem"/> of each.</summary>
-    public class ContentVersionService(ApplicationDbContext db, IContentImageService images, TimeProvider time)
+    /// <summary>The state of an item before a change: the snapshot to store and the images it refers to.</summary>
+    public sealed record VersionSnapshot(object Snapshot, IReadOnlyCollection<string> ImageIds);
+
+    /// <summary>What a versioned change produced: the result for the caller and the images the change dropped.</summary>
+    public sealed record VersionedChange<T>(T Result, IReadOnlyCollection<string> DroppedImageIds);
+
+    /// <summary>
+    /// Stores versions of an article or FAQ item and keeps the newest <see cref="KeepPerItem"/> of each.
+    /// A version lives in the same transaction as the change it belongs to. The sequence is:
+    /// begin a transaction, <see cref="LockAsync"/>, <see cref="AddAsync"/>, change the item, one SaveChanges, commit,
+    /// then <c>DeleteOrphansAsync</c> for the pruned and dropped image ids. The orphan cleanup must come after the commit.
+    /// <see cref="RunVersionedAsync{T}"/> runs that sequence.
+    /// For a create, save the new item first inside the transaction to get its id, then lock that id and add the
+    /// create version, then save again and commit.
+    /// </summary>
+    public class ContentVersionService(ApplicationDbContext db, IContentImageService images)
     {
         public const int KeepPerItem = 50;
-        private const int MaxAttempts = 5;
+        private const int MaxSummaryLength = 500;
+
+        /// <summary>The options every snapshot is written and read with, so a restore reads what was stored.</summary>
+        public static readonly JsonSerializerOptions SnapshotOptions = new(JsonSerializerDefaults.Web);
 
         /// <summary>
-        /// Records <paramref name="snapshot"/> as the next version of the item and returns it.
-        /// Two writers that pick the same number collide on the unique index, and the loser retries with the next one.
+        /// Takes a transaction scoped lock for the item, so only one writer at a time numbers its versions.
+        /// It needs an open transaction and waits until any other writer of the item commits or rolls back.
         /// </summary>
-        public async Task<ContentVersion> RecordAsync(
+        public async Task LockAsync(string entityType, int entityId, CancellationToken ct)
+        {
+            if (db.Database.CurrentTransaction is null)
+                throw new InvalidOperationException("LockAsync needs an open transaction.");
+
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_xact_lock(hashtext({entityType}), {entityId})", ct);
+        }
+
+        /// <summary>
+        /// Adds the next version of the item to the context without saving, and marks versions beyond the newest
+        /// <see cref="KeepPerItem"/> for deletion. Call it after <see cref="LockAsync"/>.
+        /// Returns the image ids of the pruned versions, for <c>DeleteOrphansAsync</c> after the commit.
+        /// </summary>
+        public async Task<IReadOnlyList<string>> AddAsync(
             string entityType, int entityId, string action, object snapshot, IEnumerable<string> imageIds,
             ChangeSource source, string summary, CancellationToken ct)
         {
-            var json = JsonSerializer.Serialize(snapshot);
-            var ids = imageIds.Distinct(StringComparer.Ordinal).ToList();
+            if (db.Database.CurrentTransaction is null)
+                throw new InvalidOperationException("AddAsync needs an open transaction.");
 
-            for (var attempt = 1; ; attempt++)
+            var stored = await db.ContentVersions
+                .Where(v => v.EntityType == entityType && v.EntityId == entityId)
+                .MaxAsync(v => (int?)v.Number, ct) ?? 0;
+            var pending = db.ContentVersions.Local
+                .Where(v => v.EntityType == entityType && v.EntityId == entityId)
+                .Select(v => v.Number)
+                .DefaultIfEmpty(0)
+                .Max();
+
+            db.ContentVersions.Add(new ContentVersion
             {
-                var last = await db.ContentVersions
-                    .Where(v => v.EntityType == entityType && v.EntityId == entityId)
-                    .MaxAsync(v => (int?)v.Number, ct);
+                EntityType = entityType,
+                EntityId = entityId,
+                Number = Math.Max(stored, pending) + 1,
+                Action = action,
+                Source = source.Kind,
+                UserId = source.UserId,
+                ClientName = source.ClientName,
+                CreatedAt = DateTime.UtcNow,
+                Summary = Trim(summary),
+                Snapshot = JsonSerializer.Serialize(snapshot, SnapshotOptions),
+                Images = imageIds.Distinct(StringComparer.Ordinal)
+                    .Select(id => new ContentVersionImage { ContentImageId = id }).ToList()
+            });
 
-                var version = new ContentVersion
-                {
-                    EntityType = entityType,
-                    EntityId = entityId,
-                    Number = (last ?? 0) + 1,
-                    Action = action,
-                    Source = source.Kind,
-                    UserId = source.UserId,
-                    ClientName = source.ClientName,
-                    CreatedAt = time.GetUtcNow().UtcDateTime,
-                    Summary = summary.Length > 500 ? summary[..500] : summary,
-                    Snapshot = json,
-                    Images = ids.Select(id => new ContentVersionImage { ContentImageId = id }).ToList()
-                };
-                db.ContentVersions.Add(version);
-
-                try
-                {
-                    await db.SaveChangesAsync(ct);
-                }
-                catch (DbUpdateException ex) when (IsUniqueViolation(ex) && attempt < MaxAttempts)
-                {
-                    foreach (var entry in db.ChangeTracker.Entries().Where(e => e.State == EntityState.Added).ToList())
-                        entry.State = EntityState.Detached;
-                    continue;
-                }
-
-                await PruneAsync(entityType, entityId, ct);
-                return version;
-            }
-        }
-
-        private async Task PruneAsync(string entityType, int entityId, CancellationToken ct)
-        {
             var old = await db.ContentVersions
                 .Include(v => v.Images)
                 .Where(v => v.EntityType == entityType && v.EntityId == entityId)
                 .OrderByDescending(v => v.Number)
-                .Skip(KeepPerItem)
+                .Skip(KeepPerItem - 1)
                 .ToListAsync(ct);
-            if (old.Count == 0)
-                return;
 
-            var imageIds = old.SelectMany(v => v.Images).Select(i => i.ContentImageId).Distinct(StringComparer.Ordinal).ToList();
+            var pruned = old.SelectMany(v => v.Images).Select(i => i.ContentImageId)
+                .Distinct(StringComparer.Ordinal).ToList();
             db.ContentVersionImages.RemoveRange(old.SelectMany(v => v.Images));
             db.ContentVersions.RemoveRange(old);
-            await db.SaveChangesAsync(ct);
-
-            if (imageIds.Count > 0)
-                await images.DeleteOrphansAsync(imageIds, ct);
+            return pruned;
         }
 
-        private static bool IsUniqueViolation(DbUpdateException ex) =>
-            ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
+        /// <summary>
+        /// Runs the whole sequence for one change. <paramref name="capture"/> reads the item as it is now,
+        /// <paramref name="mutate"/> changes it without saving. The version, the change and the prune save together.
+        /// The context must not be in a transaction already.
+        /// </summary>
+        public async Task<T> RunVersionedAsync<T>(
+            string entityType, int entityId, string action, ChangeSource source, string summary,
+            Func<CancellationToken, Task<VersionSnapshot>> capture,
+            Func<CancellationToken, Task<VersionedChange<T>>> mutate,
+            CancellationToken ct)
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await LockAsync(entityType, entityId, ct);
+
+            var before = await capture(ct);
+            var pruned = await AddAsync(entityType, entityId, action, before.Snapshot, before.ImageIds, source, summary, ct);
+            var change = await mutate(ct);
+
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+
+            var orphans = pruned.Concat(change.DroppedImageIds).Distinct(StringComparer.Ordinal).ToList();
+            if (orphans.Count > 0)
+                await images.DeleteOrphansAsync(orphans, ct);
+            return change.Result;
+        }
+
+        private static string Trim(string summary)
+        {
+            if (summary.Length <= MaxSummaryLength)
+                return summary;
+
+            var end = 0;
+            var elements = StringInfo.GetTextElementEnumerator(summary);
+            while (elements.MoveNext())
+            {
+                var next = elements.ElementIndex + ((string)elements.Current).Length;
+                if (next > MaxSummaryLength)
+                    break;
+                end = next;
+            }
+            return summary[..end];
+        }
     }
 }

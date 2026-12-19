@@ -12,8 +12,8 @@ using altinnendata_api.Models;
 namespace altinnendata_api.Migrations;
 
 [DbContext(typeof(ApplicationDbContext))]
-[Migration("20261219183646_AddContentVersions")]
-partial class _20261219183646_AddContentVersions
+[Migration("20261219192709_AddContentVersions")]
+partial class _20261219192709_AddContentVersions
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -981,6 +981,8 @@ partial class _20261219183646_AddContentVersions
                     .HasColumnType("character varying(450)");
 
                 b.HasKey("Id");
+
+                b.HasIndex("CreatedAt");
 
                 b.HasIndex("EntityType", "EntityId", "Number")
                     .IsUnique();
@@ -2072,7 +2074,7 @@ partial class _20261219183646_AddContentVersions
                 b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "ContentImage")
                     .WithMany()
                     .HasForeignKey("ContentImageId")
-                    .OnDelete(DeleteBehavior.Cascade)
+                    .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
 
                 b.HasOne("altinnendata_api.Models.ContentVersion", "ContentVersion")

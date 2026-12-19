@@ -7,7 +7,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace altinnendata_api.Migrations;
 
 /// <inheritdoc />
-public partial class _20261219183646_AddContentVersions : Migration
+public partial class _20261219192709_AddContentVersions : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -49,7 +49,7 @@ public partial class _20261219183646_AddContentVersions : Migration
                     column: x => x.ContentImageId,
                     principalTable: "ContentImages",
                     principalColumn: "Id",
-                    onDelete: ReferentialAction.Cascade);
+                    onDelete: ReferentialAction.Restrict);
                 table.ForeignKey(
                     name: "FK_ContentVersionImages_ContentVersions_ContentVersionId",
                     column: x => x.ContentVersionId,
@@ -62,6 +62,11 @@ public partial class _20261219183646_AddContentVersions : Migration
             name: "IX_ContentVersionImages_ContentImageId",
             table: "ContentVersionImages",
             column: "ContentImageId");
+
+        migrationBuilder.CreateIndex(
+            name: "IX_ContentVersions_CreatedAt",
+            table: "ContentVersions",
+            column: "CreatedAt");
 
         migrationBuilder.CreateIndex(
             name: "IX_ContentVersions_EntityType_EntityId_Number",
