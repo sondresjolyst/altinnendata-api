@@ -132,14 +132,14 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
 
     private static async Task<ArticleAdminDto> CreateAsync(ApplicationDbContext db, ArticleInput input)
     {
-        var result = await ArticleCommands.Create(input, db, Ct);
+        var result = await ArticleCommands.Create(input, CreateArticleService(db), AdminUser, Ct);
         var created = Assert.IsType<Created<ArticleAdminDto>>(result);
         return created.Value!;
     }
 
     private static async Task<ArticleAdminDto> UpdateAsync(ApplicationDbContext db, int id, ArticleInput input)
     {
-        var result = await ArticleCommands.Update(id, input, db, CreateImageService(db), Ct);
+        var result = await ArticleCommands.Update(id, input, CreateArticleService(db), AdminUser, Ct);
         var ok = Assert.IsType<Ok<ArticleAdminDto>>(result);
         return ok.Value!;
     }
@@ -230,7 +230,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         await CreateAsync(db, Draft() with { Slug = "tatt" });
 
-        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await ArticleCommands.Create(Draft() with { Slug = "tatt" }, db, Ct)));
+        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await ArticleCommands.Create(Draft() with { Slug = "tatt" }, CreateArticleService(db), AdminUser, Ct)));
     }
 
     [Fact]
@@ -242,10 +242,10 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await db.SaveChangesAsync(Ct);
         var second = await CreateAsync(db, Draft());
 
-        var result = await ArticleCommands.Update(second.Id, Draft() with { Slug = "gammel" }, db, CreateImageService(db), Ct);
+        var result = await ArticleCommands.Update(second.Id, Draft() with { Slug = "gammel" }, CreateArticleService(db), AdminUser, Ct);
 
         Assert.Equal(StatusCodes.Status409Conflict, StatusOf(result));
-        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await ArticleCommands.Create(Draft() with { Slug = "gammel" }, db, Ct)));
+        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await ArticleCommands.Create(Draft() with { Slug = "gammel" }, CreateArticleService(db), AdminUser, Ct)));
     }
 
     [Fact]
@@ -319,7 +319,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await CreateAsync(db, Draft() with { Slug = "tatt" });
         var second = await CreateAsync(db, Draft());
 
-        var result = await ArticleCommands.Update(second.Id, Draft() with { Slug = "tatt" }, db, CreateImageService(db), Ct);
+        var result = await ArticleCommands.Update(second.Id, Draft() with { Slug = "tatt" }, CreateArticleService(db), AdminUser, Ct);
 
         Assert.Equal(StatusCodes.Status409Conflict, StatusOf(result));
     }
@@ -350,7 +350,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
 
-        var result = await ArticleCommands.Create(Draft() with { CoverImageId = "missing" }, db, Ct);
+        var result = await ArticleCommands.Create(Draft() with { CoverImageId = "missing" }, CreateArticleService(db), AdminUser, Ct);
 
         var problem = Assert.IsType<ValidationProblem>(result);
         Assert.Contains("CoverImageId", problem.ProblemDetails.Errors.Keys);
@@ -363,7 +363,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var known = await NewImageAsync(db);
 
-        var result = await ArticleCommands.Create(Draft(No(), En(sections: Sections(known, "missing"))), db, Ct);
+        var result = await ArticleCommands.Create(Draft(No(), En(sections: Sections(known, "missing"))), CreateArticleService(db), AdminUser, Ct);
 
         var problem = Assert.IsType<ValidationProblem>(result);
         Assert.Equal(["Translations[1].Sections[1].ImageId"], problem.ProblemDetails.Errors.Keys);
@@ -387,7 +387,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task An_update_that_drops_an_unused_image_deletes_it()
+    public async Task An_update_that_drops_an_image_keeps_it_for_the_history_until_the_article_is_deleted()
     {
         await using var db = await postgres.NewContextAsync();
         var kept = await NewImageAsync(db);
@@ -396,12 +396,17 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
 
         await UpdateAsync(db, created.Id, Draft(No(sections: Sections(kept))));
 
-        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == kept, Ct));
+        Assert.Equal([kept], await ImagesOf(db, created.Id));
+        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == dropped, Ct));
+
+        db.ChangeTracker.Clear();
+        Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, CreateArticleService(db), AdminUser, Ct));
+        Assert.False(await db.ContentImages.AnyAsync(i => i.Id == kept, Ct));
         Assert.False(await db.ContentImages.AnyAsync(i => i.Id == dropped, Ct));
     }
 
     [Fact]
-    public async Task An_update_that_drops_the_cover_deletes_it_when_unused()
+    public async Task An_update_that_drops_the_cover_keeps_it_for_the_history_until_the_article_is_deleted()
     {
         await using var db = await postgres.NewContextAsync();
         var cover = await NewImageAsync(db);
@@ -409,6 +414,11 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
 
         await UpdateAsync(db, created.Id, Draft());
 
+        Assert.Empty(await ImagesOf(db, created.Id));
+        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == cover, Ct));
+
+        db.ChangeTracker.Clear();
+        Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, CreateArticleService(db), AdminUser, Ct));
         Assert.False(await db.ContentImages.AnyAsync(i => i.Id == cover, Ct));
     }
 
@@ -442,7 +452,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await db.SaveChangesAsync(Ct);
         db.ChangeTracker.Clear();
 
-        var result = await ArticleCommands.Delete(created.Id, db, CreateImageService(db), Ct);
+        var result = await ArticleCommands.Delete(created.Id, CreateArticleService(db), AdminUser, Ct);
 
         Assert.IsType<NoContent>(result);
         Assert.False(await db.Articles.AnyAsync(a => a.Id == created.Id, Ct));
@@ -457,8 +467,8 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
 
-        Assert.IsType<NotFound>(await ArticleCommands.Update(999, Draft(), db, CreateImageService(db), Ct));
-        Assert.IsType<NotFound>(await ArticleCommands.Delete(999, db, CreateImageService(db), Ct));
+        Assert.IsType<NotFound>(await ArticleCommands.Update(999, Draft(), CreateArticleService(db), AdminUser, Ct));
+        Assert.IsType<NotFound>(await ArticleCommands.Delete(999, CreateArticleService(db), AdminUser, Ct));
     }
 
     [Fact]
@@ -483,7 +493,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await using var other = postgres.NewContextOn(db);
         await using var racing = RaceBeforeFirstSave.On(db, () => CreateAsync(other, Draft() with { Slug = "samme" }));
 
-        var result = await ArticleCommands.Create(Draft() with { Slug = "samme" }, racing, Ct);
+        var result = await ArticleCommands.Create(Draft() with { Slug = "samme" }, CreateArticleService(racing), AdminUser, Ct);
 
         Assert.Equal(StatusCodes.Status409Conflict, StatusOf(result));
         Assert.Single(await db.Articles.AsNoTracking().ToListAsync(Ct));
@@ -497,7 +507,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await using var other = postgres.NewContextOn(db);
         await using var racing = RaceBeforeFirstSave.On(db, () => UpdateAsync(other, created.Id, Draft(No(), En())));
 
-        var result = await ArticleCommands.Update(created.Id, Draft(No(), En()), racing, CreateImageService(racing), Ct);
+        var result = await ArticleCommands.Update(created.Id, Draft(No(), En()), CreateArticleService(racing), AdminUser, Ct);
 
         var problem = Assert.IsType<ProblemHttpResult>(result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
@@ -513,7 +523,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await using var other = postgres.NewContextOn(db);
         await using var racing = RaceBeforeFirstSave.On(db, () => UpdateAsync(other, created.Id, Draft(No(sections: Sections(image)))));
 
-        var result = await ArticleCommands.Update(created.Id, Draft(No(sections: Sections(image))), racing, CreateImageService(racing), Ct);
+        var result = await ArticleCommands.Update(created.Id, Draft(No(sections: Sections(image))), CreateArticleService(racing), AdminUser, Ct);
 
         var problem = Assert.IsType<ProblemHttpResult>(result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
@@ -529,7 +539,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await using var other = postgres.NewContextOn(db);
         await using var racing = RaceBeforeFirstSave.On(db, () => UpdateAsync(other, first.Id, Draft() with { Slug = "samme" }));
 
-        var result = await ArticleCommands.Update(second.Id, Draft() with { Slug = "samme" }, racing, CreateImageService(racing), Ct);
+        var result = await ArticleCommands.Update(second.Id, Draft() with { Slug = "samme" }, CreateArticleService(racing), AdminUser, Ct);
 
         var problem = Assert.IsType<ProblemHttpResult>(result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
@@ -544,9 +554,9 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         var created = await CreateAsync(db, Draft(No(sections: Sections(image))));
         await using var other = postgres.NewContextOn(db);
         await using var racing = RaceBeforeFirstSave.On(db, async () =>
-            Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, other, CreateImageService(other), Ct)));
+            Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, CreateArticleService(other), AdminUser, Ct)));
 
-        var result = await ArticleCommands.Delete(created.Id, racing, CreateImageService(racing), Ct);
+        var result = await ArticleCommands.Delete(created.Id, CreateArticleService(racing), AdminUser, Ct);
 
         Assert.IsType<NotFound>(result);
         Assert.False(await db.Articles.AnyAsync(a => a.Id == created.Id, Ct));

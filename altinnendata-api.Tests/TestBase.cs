@@ -6,6 +6,10 @@ using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Constants;
 using System.Security.Claims;
 using altinnendata_api.Models;
+using altinnendata_api.Features.Articles;
+using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Faq;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace altinnendata_api.Tests;
 
@@ -29,6 +33,21 @@ public abstract class TestBase
         services.AddAppKitContentImages<ApplicationDbContext>(o => o.ImagesPath = ImagesRoot);
         return services.BuildServiceProvider().GetRequiredService<IContentImageService>();
     }
+
+    /// <summary>The version service on <paramref name="db"/>, with the real content image service.</summary>
+    protected static ContentVersionService CreateVersionService(ApplicationDbContext db) =>
+        new(db, CreateImageService(db), TimeProvider.System, NullLogger<ContentVersionService>.Instance);
+
+    /// <summary>The article service on <paramref name="db"/>, as the admin endpoints and the MCP tools get it.</summary>
+    protected static ArticleService CreateArticleService(ApplicationDbContext db) =>
+        new(db, CreateVersionService(db), new ArticleInputValidator());
+
+    /// <summary>The FAQ service on <paramref name="db"/>, as the admin endpoints and the MCP tools get it.</summary>
+    protected static FaqService CreateFaqService(ApplicationDbContext db) =>
+        new(db, CreateVersionService(db), new FaqInputValidator());
+
+    /// <summary>A signed in admin with no claims, as the endpoint handlers receive it.</summary>
+    protected static ClaimsPrincipal AdminUser { get; } = new(new ClaimsIdentity());
 
     /// <summary>A part with a condition of its own, so a build that has it can be sold.</summary>
     protected static PcBuildComponent PartWithCondition(string name = "Ryzen 5 5600") => new()

@@ -92,6 +92,8 @@ namespace altinnendata_api
             builder.Services.AddAppKitAuth<ApplicationDbContext>(builder.Configuration.GetSection("Jwt"));
             builder.Services.AddAppKitContentImages<ApplicationDbContext>(builder.Configuration.GetSection("Storage"));
             builder.Services.AddScoped<altinnendata_api.Features.ContentVersions.ContentVersionService>();
+            builder.Services.AddScoped<altinnendata_api.Features.Articles.ArticleService>();
+            builder.Services.AddScoped<altinnendata_api.Features.Faq.FaqService>();
             builder.Services.AddHttpClient("finn")
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             builder.Services.AddAppKitDailyStats<ApplicationDbContext, DailyStatSnapshot>(o => o.LiveSampler = AdminDashboard.SampleAsync);

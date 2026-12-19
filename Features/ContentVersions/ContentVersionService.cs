@@ -21,6 +21,8 @@ namespace altinnendata_api.Features.ContentVersions
     /// <see cref="RunVersionedAsync{T}"/> runs that sequence.
     /// For a create, save the new item first inside the transaction to get its id, then lock that id and add the
     /// create version, then save again and commit.
+    /// The article and FAQ services do the same for an update: they save the item first and then lock and add,
+    /// all in one transaction. Every writer then takes the item row before the version lock, so they never deadlock.
     /// </summary>
     public class ContentVersionService(
         ApplicationDbContext db, IContentImageService images, TimeProvider time, ILogger<ContentVersionService> logger)
@@ -37,6 +39,9 @@ namespace altinnendata_api.Features.ContentVersions
         /// </summary>
         public async Task LockAsync(string entityType, int entityId, CancellationToken ct)
         {
+            // A provider without transactions, such as the in-memory test database, has nothing to lock.
+            if (!db.Database.IsRelational())
+                return;
             if (db.Database.CurrentTransaction is null)
                 throw new InvalidOperationException("LockAsync needs an open transaction.");
 
@@ -54,7 +59,7 @@ namespace altinnendata_api.Features.ContentVersions
             string entityType, int entityId, string action, object snapshot, IEnumerable<string> imageIds,
             ChangeSource source, string summary, CancellationToken ct)
         {
-            if (db.Database.CurrentTransaction is null)
+            if (db.Database.IsRelational() && db.Database.CurrentTransaction is null)
                 throw new InvalidOperationException("AddAsync needs an open transaction.");
 
             var stored = await db.ContentVersions
@@ -117,20 +122,29 @@ namespace altinnendata_api.Features.ContentVersions
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
 
-            var orphans = pruned.Concat(change.DroppedImageIds).Distinct(StringComparer.Ordinal).ToList();
-            if (orphans.Count > 0)
-            {
-                // The change is committed, so a failed cleanup must not fail it. The orphans stay until the next cleanup.
-                try
-                {
-                    await images.DeleteOrphansAsync(orphans, CancellationToken.None);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Image cleanup failed after a committed {EntityType} {EntityId} version", entityType, entityId);
-                }
-            }
+            await CleanUpImagesAsync(entityType, entityId, pruned.Concat(change.DroppedImageIds));
             return change.Result;
+        }
+
+        /// <summary>
+        /// Deletes the images among <paramref name="imageIds"/> that nothing uses any more. Call it after the commit.
+        /// A failure is logged and not thrown, because the change it follows is already committed.
+        /// </summary>
+        public async Task CleanUpImagesAsync(string entityType, int entityId, IEnumerable<string> imageIds)
+        {
+            var orphans = imageIds.Distinct(StringComparer.Ordinal).ToList();
+            if (orphans.Count == 0)
+                return;
+
+            // The orphans stay until the next cleanup when this fails.
+            try
+            {
+                await images.DeleteOrphansAsync(orphans, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Image cleanup failed after a committed {EntityType} {EntityId} version", entityType, entityId);
+            }
         }
 
         private static string Trim(string summary)
