@@ -7,6 +7,7 @@ using altinnendata_api.Models.Admin;
 using altinnendata_api.Models.Shop;
 using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.Consent;
+using SjolystInnovation.AppKit.Mcp;
 using SjolystInnovation.AppKit.Storage.Images;
 using SjolystInnovation.AppKit.Vipps;
 
@@ -59,6 +60,7 @@ namespace altinnendata_api.Models
             base.OnModelCreating(modelBuilder);
             modelBuilder.AddAppKitRefreshTokens<User>();
             modelBuilder.AddAppKitContentImages();
+            modelBuilder.UseAppKitMcp();
 
             modelBuilder.Entity<DailyStatSnapshot>()
                 .HasIndex(s => s.Date)

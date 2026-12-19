@@ -23,6 +23,7 @@ using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.Consent;
 using SjolystInnovation.AppKit.SiteSettings;
 using SjolystInnovation.AppKit.Hosting;
+using SjolystInnovation.AppKit.Mcp;
 using SjolystInnovation.AppKit.Email;
 using SjolystInnovation.AppKit.Storage.Images;
 using SjolystInnovation.AppKit.AdminStats;
@@ -101,6 +102,8 @@ namespace altinnendata_api
             builder.Services.AddEndpointsApiExplorer();
 
             builder.Services.AddAppKitJwtBearer<User>(u => !u.IsDeleted);
+            builder.Services.AddAppKitMcp<User, ApplicationDbContext>(builder.Configuration.GetSection("Mcp"), isActive: u => !u.IsDeleted);
+            builder.Services.AddAppKitMcpServer();
 
             builder.Services.AddAppKitHealthChecks<ApplicationDbContext>();
 
@@ -189,14 +192,18 @@ namespace altinnendata_api
 
             app.UseRouting();
             app.UseCors("AllowAllOrigins");
+            // Before authentication, because OpenIddict answers the token endpoint and the metadata there.
+            app.UseAppKitRateLimiting();
             app.UseAuthentication();
             app.UseAuthorization();
-            app.UseAppKitRateLimiting();
             app.UseAppKitBadRequests();
             app.MapControllers();
             app.MapEndpoints();
             app.MapAppKitAuth<User, ApplicationDbContext>(configure: o => o.IsActive = u => !u.IsDeleted);
             app.MapAppKitAccount<User>();
+            app.MapAppKitMcpOAuth();
+            app.MapAppKitMcp();
+            app.MapAppKitMcpConnections(configure: o => o.Policy = Policies.Admin);
             app.MapAppKitSiteSettings<ApplicationDbContext, AppSettings>(configure: o => o.Policy = Policies.Admin);
             app.MapAppKitLegalPages<ApplicationDbContext>(configure: o =>
             {
