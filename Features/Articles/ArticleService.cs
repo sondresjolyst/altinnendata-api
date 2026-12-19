@@ -27,6 +27,9 @@ namespace altinnendata_api.Features.Articles
     public class ArticleService(ApplicationDbContext db, ContentVersionService versions, IValidator<ArticleInput> validator)
     {
         private const int MaxSaveAttempts = 3;
+
+        /// <summary>Restore and delete are admin actions. The MCP tools never call them.</summary>
+        private const string AdminOnly = "Only an admin can restore or delete content.";
         private const string DefaultSlug = "artikkel";
 
         /// <summary>Leaves room for a numbered suffix inside the slug column.</summary>
@@ -115,6 +118,7 @@ namespace altinnendata_api.Features.Articles
         /// </summary>
         public async Task<ServiceResult<ArticleAdminDto>> RestoreAsync(int id, int number, ChangeSource source, CancellationToken ct)
         {
+            if (source.Kind != ChangeSource.AdminKind) return ServiceResult<ArticleAdminDto>.Failed(AdminOnly);
             var version = await db.ContentVersions.AsNoTracking()
                 .FirstOrDefaultAsync(v => v.EntityType == ContentEntityTypes.Article && v.EntityId == id && v.Number == number, ct);
             if (version == null) return ServiceResult<ArticleAdminDto>.Missing();
@@ -127,6 +131,7 @@ namespace altinnendata_api.Features.Articles
         /// <summary>Deletes the article with its versions, then the images nothing else uses.</summary>
         public async Task<ServiceResult<bool>> DeleteAsync(int id, ChangeSource source, CancellationToken ct)
         {
+            if (source.Kind != ChangeSource.AdminKind) return ServiceResult<bool>.Failed(AdminOnly);
             List<string> imageIds;
             await using (var transaction = await db.Database.BeginTransactionAsync(ct))
             {
@@ -162,8 +167,8 @@ namespace altinnendata_api.Features.Articles
         }
 
         /// <summary>
-        /// Runs <see cref="SaveAsync"/> again when Postgres ends it with a deadlock or a serialization failure.
-        /// Two writers of one article can deadlock on its rows, and the one Postgres stops has saved nothing.
+        /// Runs <see cref="SaveAsync"/> again when Postgres ends it with a deadlock or a serialization failure, or when
+        /// another writer committed while it ran. Either way the stopped attempt has saved nothing.
         /// </summary>
         private async Task<ServiceResult<ArticleAdminDto>> SaveWithRetryAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
@@ -179,8 +184,16 @@ namespace altinnendata_api.Features.Articles
                 {
                     db.ChangeTracker.Clear();
                 }
+                catch (StaleReadException)
+                {
+                    db.ChangeTracker.Clear();
+                    if (attempt == MaxSaveAttempts) return ArticleChanged();
+                }
             }
         }
+
+        /// <summary>Another writer committed a version between this save's read and its lock. Nothing was saved.</summary>
+        private sealed class StaleReadException : Exception;
 
         /// <summary>
         /// The shared update: loads the article, applies the input <paramref name="inputFor"/> makes from it, and
@@ -197,6 +210,9 @@ namespace altinnendata_api.Features.Articles
                 // A guarded write and a restore decide from the current state, so they hold the row while they read it.
                 if ((requireUnpublished || restoring != null) && db.Database.IsRelational())
                     await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Articles\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+
+                // Read before the article, so a writer that commits after the read is seen by the check below.
+                var latest = await versions.LatestNumberAsync(ContentEntityTypes.Article, id, ct);
 
                 var article = await db.Articles
                     .Include(a => a.Translations)
@@ -268,6 +284,8 @@ namespace altinnendata_api.Features.Articles
                     ? (ContentActions.Restore, $"Gjenopprettet versjon {number}")
                     : Describe(before, Snapshot(article));
                 await versions.LockAsync(ContentEntityTypes.Article, article.Id, ct);
+                if (await versions.LatestNumberAsync(ContentEntityTypes.Article, article.Id, ct) != latest)
+                    throw new StaleReadException();
                 pruned = await versions.AddAsync(ContentEntityTypes.Article, article.Id, action,
                     before, ImageIds(before), source, summary, ct);
                 await db.SaveChangesAsync(ct);

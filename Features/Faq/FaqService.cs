@@ -26,6 +26,9 @@ namespace altinnendata_api.Features.Faq
         private const string AnchorIndex = "IX_FaqItems_Anchor";
         private const int MaxSaveAttempts = 3;
 
+        /// <summary>Restore and delete are admin actions. The MCP tools never call them.</summary>
+        private const string AdminOnly = "Only an admin can restore or delete content.";
+
         public async Task<ServiceResult<FaqAdminDto>> CreateAsync(FaqInput input, ChangeSource source, CancellationToken ct)
         {
             input = ForSource(input, source);
@@ -54,6 +57,7 @@ namespace altinnendata_api.Features.Faq
             }
             catch (DbUpdateException ex) when (IsAnchorConflict(ex))
             {
+                db.ChangeTracker.Clear();
                 // Another save took the anchor after it was checked.
                 return AnchorTaken();
             }
@@ -85,6 +89,7 @@ namespace altinnendata_api.Features.Faq
         /// </summary>
         public async Task<ServiceResult<FaqAdminDto>> RestoreAsync(int id, int number, ChangeSource source, CancellationToken ct)
         {
+            if (source.Kind != ChangeSource.AdminKind) return ServiceResult<FaqAdminDto>.Failed(AdminOnly);
             var version = await db.ContentVersions.AsNoTracking()
                 .FirstOrDefaultAsync(v => v.EntityType == ContentEntityTypes.Faq && v.EntityId == id && v.Number == number, ct);
             if (version == null) return ServiceResult<FaqAdminDto>.Missing();
@@ -97,6 +102,7 @@ namespace altinnendata_api.Features.Faq
         /// <summary>Deletes the item with its versions.</summary>
         public async Task<ServiceResult<bool>> DeleteAsync(int id, ChangeSource source, CancellationToken ct)
         {
+            if (source.Kind != ChangeSource.AdminKind) return ServiceResult<bool>.Failed(AdminOnly);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var item = await db.FaqItems.FirstOrDefaultAsync(f => f.Id == id, ct);
             if (item == null) return ServiceResult<bool>.Missing();
@@ -122,8 +128,8 @@ namespace altinnendata_api.Features.Faq
         }
 
         /// <summary>
-        /// Runs <see cref="SaveAsync"/> again when Postgres ends it with a deadlock or a serialization failure.
-        /// Two writers of one item can deadlock on its rows, and the one Postgres stops has saved nothing.
+        /// Runs <see cref="SaveAsync"/> again when Postgres ends it with a deadlock or a serialization failure, or when
+        /// another writer committed while it ran. Either way the stopped attempt has saved nothing.
         /// </summary>
         private async Task<ServiceResult<FaqAdminDto>> SaveWithRetryAsync(
             int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
@@ -139,8 +145,16 @@ namespace altinnendata_api.Features.Faq
                 {
                     db.ChangeTracker.Clear();
                 }
+                catch (StaleReadException)
+                {
+                    db.ChangeTracker.Clear();
+                    if (attempt == MaxSaveAttempts) return ItemChanged();
+                }
             }
         }
+
+        /// <summary>Another writer committed a version between this save's read and its lock. Nothing was saved.</summary>
+        private sealed class StaleReadException : Exception;
 
         /// <summary>
         /// The shared update: loads the item, applies the input <paramref name="inputFor"/> makes from it, and
@@ -156,6 +170,9 @@ namespace altinnendata_api.Features.Faq
                 // A guarded write and a restore decide from the current state, so they hold the row while they read it.
                 if ((requireUnpublished || restoring != null) && db.Database.IsRelational())
                     await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"FaqItems\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+
+                // Read before the item, so a writer that commits after the read is seen by the check below.
+                var latest = await versions.LatestNumberAsync(ContentEntityTypes.Faq, id, ct);
 
                 var item = await db.FaqItems.Include(f => f.Translations).FirstOrDefaultAsync(f => f.Id == id, ct);
                 if (item == null) return ServiceResult<FaqAdminDto>.Missing();
@@ -196,6 +213,8 @@ namespace altinnendata_api.Features.Faq
                     ? (ContentActions.Restore, $"Gjenopprettet versjon {number}")
                     : Describe(before, Snapshot(item));
                 await versions.LockAsync(ContentEntityTypes.Faq, item.Id, ct);
+                if (await versions.LatestNumberAsync(ContentEntityTypes.Faq, item.Id, ct) != latest)
+                    throw new StaleReadException();
                 pruned = await versions.AddAsync(ContentEntityTypes.Faq, item.Id, action, before, [], source, summary, ct);
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);

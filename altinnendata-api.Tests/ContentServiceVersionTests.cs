@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.Articles;
 using altinnendata_api.Features.ContentVersions;
@@ -310,6 +311,65 @@ public class ContentServiceVersionTests(PostgresDatabase postgres) : TestBase
         var versions = await VersionsOf(db, ContentEntityTypes.Article, created.Id);
         Assert.Equal([1, 2, 3], versions.Select(v => v.Number));
         Assert.Equal([ContentSources.Admin, ContentSources.Mcp], versions.Skip(1).Select(v => v.Source).Order());
+        // The later version holds what the earlier writer saved, so neither save is missing from the history.
+        var earlierTitle = versions[1].Source == ContentSources.Admin ? "Admin" : "Claude";
+        Assert.Equal("Tittel", ArticleSnapshotOf(versions[1]).Translations[0].Title);
+        Assert.Equal(earlierTitle, ArticleSnapshotOf(versions[2]).Translations[0].Title);
+    }
+
+    [Fact]
+    public async Task An_mcp_update_that_commits_inside_an_admin_save_is_kept_in_the_history()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateArticleService(db).CreateAsync(Draft(), Admin, Ct));
+        await using var mcpDb = postgres.NewContextOn(db);
+        // The MCP update runs to the end after the admin save has read the article and before it writes.
+        await using var adminDb = RaceBeforeFirstSave.On(db, async () =>
+            Ok(await CreateArticleService(mcpDb).UpdateAsync(created.Id, Draft(No(title: "Claude")), Claude, true, Ct)));
+
+        var saved = Ok(await CreateArticleService(adminDb).UpdateAsync(created.Id, Draft(No(title: "Admin")), Admin, false, Ct));
+
+        Assert.Equal("Admin", saved.Translations[0].Title);
+        var versions = await VersionsOf(db, ContentEntityTypes.Article, created.Id);
+        Assert.Equal([ContentSources.Admin, ContentSources.Mcp, ContentSources.Admin], versions.Select(v => v.Source));
+        Assert.Equal("Tittel", ArticleSnapshotOf(versions[1]).Translations[0].Title);
+        Assert.Equal("Claude", ArticleSnapshotOf(versions[2]).Translations[0].Title);
+    }
+
+    [Fact]
+    public async Task A_faq_update_that_commits_inside_another_save_is_kept_in_the_history()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateFaqService(db).CreateAsync(Question(question: "Første?"), Admin, Ct));
+        await using var mcpDb = postgres.NewContextOn(db);
+        await using var adminDb = RaceBeforeFirstSave.On(db, async () =>
+            Ok(await CreateFaqService(mcpDb).UpdateAsync(created.Id, Question(question: "Fra Claude?"), Claude, true, Ct)));
+
+        Ok(await CreateFaqService(adminDb).UpdateAsync(created.Id, Question(question: "Fra admin?"), Admin, false, Ct));
+
+        var versions = await VersionsOf(db, ContentEntityTypes.Faq, created.Id);
+        Assert.Equal("Fra Claude?", FaqSnapshotOf(versions[2]).Translations[0].Question);
+    }
+
+    [Fact]
+    public async Task Restore_and_delete_from_mcp_are_refused_and_change_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var articles = CreateArticleService(db);
+        var faq = CreateFaqService(db);
+        var article = Ok(await articles.CreateAsync(Draft(), Admin, Ct));
+        Ok(await articles.UpdateAsync(article.Id, Draft(No(title: "Ny")), Admin, false, Ct));
+        var item = Ok(await faq.CreateAsync(Question(), Admin, Ct));
+
+        Assert.Contains("admin", (await articles.RestoreAsync(article.Id, 1, Claude, Ct)).Error);
+        Assert.Contains("admin", (await articles.DeleteAsync(article.Id, Claude, Ct)).Error);
+        Assert.Contains("admin", (await faq.RestoreAsync(item.Id, 1, Claude, Ct)).Error);
+        Assert.Contains("admin", (await faq.DeleteAsync(item.Id, Claude, Ct)).Error);
+
+        await using var read = postgres.NewContextOn(db);
+        Assert.Equal("Ny", (await read.ArticleTranslations.SingleAsync(t => t.ArticleId == article.Id, Ct)).Title);
+        Assert.True(await read.FaqItems.AnyAsync(f => f.Id == item.Id, Ct));
+        Assert.Equal(2, (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Count);
     }
 
     [Fact]
@@ -334,7 +394,7 @@ public class ContentServiceVersionTests(PostgresDatabase postgres) : TestBase
         var created = Ok(await service.CreateAsync(Question(question: "Første?"), Admin, Ct));
         Ok(await service.UpdateAsync(created.Id, Question(question: "Andre?"), Admin, false, Ct));
         Ok(await service.UpdateAsync(created.Id, Question(question: "Andre?", published: true), Admin, false, Ct));
-        var restored = Ok(await service.RestoreAsync(created.Id, 1, Claude, Ct));
+        var restored = Ok(await service.RestoreAsync(created.Id, 1, Admin, Ct));
 
         Assert.Equal("Første?", restored.Translations[0].Question);
         Assert.True(restored.IsPublished);
@@ -345,7 +405,7 @@ public class ContentServiceVersionTests(PostgresDatabase postgres) : TestBase
         Assert.Equal("Første?", FaqSnapshotOf(versions[1]).Translations[0].Question);
         var beforeRestore = FaqSnapshotOf(versions[3]);
         Assert.Equal(("frakt", true, "Andre?"), (beforeRestore.Anchor, beforeRestore.IsPublished, beforeRestore.Translations[0].Question));
-        Assert.Equal((ContentSources.Mcp, "Claude"), (versions[3].Source, versions[3].ClientName));
+        Assert.Equal((ContentSources.Admin, "admin-1"), (versions[3].Source, versions[3].UserId));
     }
 
     [Fact]
@@ -405,5 +465,24 @@ public class ContentServiceVersionTests(PostgresDatabase postgres) : TestBase
         Ok(await service.DeleteAsync(created.Id, Admin, Ct));
 
         Assert.Empty(await VersionsOf(db, ContentEntityTypes.Faq, created.Id));
+    }
+
+    /// <summary>Runs <paramref name="race"/> to the end just before the first save of the context goes to the database.</summary>
+    private sealed class RaceBeforeFirstSave(Func<Task> race) : SaveChangesInterceptor
+    {
+        private int _saves;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _saves) == 1) await race();
+            return result;
+        }
+
+        public static ApplicationDbContext On(ApplicationDbContext existing, Func<Task> race) =>
+            new(new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseNpgsql(existing.Database.GetConnectionString())
+                .AddInterceptors(new RaceBeforeFirstSave(race))
+                .Options);
     }
 }

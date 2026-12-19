@@ -22,7 +22,8 @@ namespace altinnendata_api.Features.ContentVersions
     /// For a create, save the new item first inside the transaction to get its id, then lock that id and add the
     /// create version, then save again and commit.
     /// The article and FAQ services do the same for an update: they save the item first and then lock and add,
-    /// all in one transaction. Every writer then takes the item row before the version lock, so they never deadlock.
+    /// all in one transaction. Two writers of one item can still deadlock on its rows, because the order of the
+    /// row writes inside a save is not fixed. Postgres stops one of them, and the services run it again.
     /// </summary>
     public class ContentVersionService(
         ApplicationDbContext db, IContentImageService images, TimeProvider time, ILogger<ContentVersionService> logger)
@@ -32,6 +33,16 @@ namespace altinnendata_api.Features.ContentVersions
 
         /// <summary>The options every snapshot is written and read with, so a restore reads what was stored.</summary>
         public static readonly JsonSerializerOptions SnapshotOptions = new(JsonSerializerDefaults.Web);
+
+        /// <summary>
+        /// The newest version number of the item, or 0 when it has none. A writer reads it before it loads the item
+        /// and again after <see cref="LockAsync"/>. A different number means another writer committed in between,
+        /// so the loaded state is not the state before this change.
+        /// </summary>
+        public async Task<int> LatestNumberAsync(string entityType, int entityId, CancellationToken ct) =>
+            await db.ContentVersions
+                .Where(v => v.EntityType == entityType && v.EntityId == entityId)
+                .MaxAsync(v => (int?)v.Number, ct) ?? 0;
 
         /// <summary>
         /// Takes a transaction scoped lock for the item, so only one writer at a time numbers its versions.
