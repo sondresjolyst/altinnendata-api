@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.20.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.19.0...v1.20.0) (2026-12-19)
+
+
+### Features
+
+* **faq:** add FAQ items with admin endpoints ([#213](https://github.com/sondresjolyst/altinnendata-api/issues/213)) ([594fb01](https://github.com/sondresjolyst/altinnendata-api/commit/594fb01954d52633143a023abdb49d0007e159fb))
+
 ## [1.19.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.3...v1.19.0) (2026-12-19)
 
 
