@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.3](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.2...v1.18.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **builds:** scope anonymous access to public routes ([#208](https://github.com/sondresjolyst/altinnendata-api/issues/208)) ([6c784d4](https://github.com/sondresjolyst/altinnendata-api/commit/6c784d43d6712093b3a34b129e02d04792a7df90))
+
 ## [1.18.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.1...v1.18.2) (2026-12-18)
 
 
