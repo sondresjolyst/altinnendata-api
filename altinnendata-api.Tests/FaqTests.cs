@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using altinnendata_api.Features.Faq;
 using altinnendata_api.Models;
 using Xunit;
@@ -34,7 +36,23 @@ public class FaqValidatorTests
     [InlineData("med mellomrom")]
     [InlineData("æøå")]
     [InlineData("under_strek")]
+    [InlineData("-")]
+    [InlineData("---")]
+    [InlineData("-a")]
+    [InlineData("a-")]
+    [InlineData("main")]
     public void A_bad_anchor_is_refused(string anchor) => Assert.Contains("Anchor", Errors(Input(anchor)).Keys);
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("a-b")]
+    [InlineData("nesten-ny")]
+    [InlineData("main-sporsmal")]
+    public void A_good_anchor_is_accepted(string anchor) => Assert.True(Validator.Validate(Input(anchor)).IsValid);
+
+    [Fact]
+    public void The_reserved_main_anchor_is_refused_with_its_own_message() =>
+        Assert.Equal(["The anchor \"main\" is reserved by the page layout. Choose another."], Assert.Contains("Anchor", Errors(Input("main"))));
 
     [Fact]
     public void A_missing_anchor_is_refused() => Assert.Contains("Anchor", Errors(Input(null!)).Keys);
@@ -127,6 +145,28 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
             "\"Nesten Ny\" means the PC is built from a mix of new parts, used parts and B-vare, meaning returned demo goods from shops. Each PC's page says next to every part whether it's new, used or B-vare. We assemble, test and set up every PC before it's sold.",
             item.Translations[1].Answer);
     }
+
+    [Fact]
+    public async Task The_migration_rolls_back_and_seeds_once_when_applied_again()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var migrator = db.GetService<IMigrator>();
+
+        await migrator.MigrateAsync("20261218214617_AddArticles", cancellationToken: Ct);
+
+        Assert.Empty(await FaqTablesAsync(db));
+
+        await migrator.MigrateAsync(cancellationToken: Ct);
+
+        Assert.Equal(["FaqItemTranslations", "FaqItems"], await FaqTablesAsync(db));
+        Assert.Equal("nesten-ny", Assert.Single(await AdminAsync(db)).Anchor);
+        Assert.Equal(2, await db.FaqItemTranslations.CountAsync(Ct));
+    }
+
+    private static Task<List<string>> FaqTablesAsync(ApplicationDbContext db) =>
+        db.Database.SqlQueryRaw<string>(
+                """SELECT table_name AS "Value" FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'Faq%' ORDER BY table_name""")
+            .ToListAsync(Ct);
 
     [Fact]
     public async Task The_public_list_has_published_items_in_the_locale_in_order()
@@ -264,7 +304,7 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(["b", "nesten-ny", "a"], (await PublicAsync(db, "no")).Select(f => f.Anchor));
     }
 
-    public static TheoryData<string> BadOrders => ["missing", "duplicate", "unknown", "null"];
+    public static TheoryData<string> BadOrders => ["missing", "duplicate", "unknown", "null", "same-id-twice"];
 
     [Theory]
     [MemberData(nameof(BadOrders))]
@@ -275,6 +315,8 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
         var a = await CreateAsync(db, Item("a"));
         List<int>? ids = kind switch
         {
+            // Two ids for two items, so only the check for repeats refuses it.
+            "same-id-twice" => [a.Id, a.Id],
             "missing" => [a.Id],
             "duplicate" => [a.Id, a.Id, seeded.Id],
             "unknown" => [a.Id, seeded.Id + a.Id + 1000],

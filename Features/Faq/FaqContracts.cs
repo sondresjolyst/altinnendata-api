@@ -35,7 +35,10 @@ namespace altinnendata_api.Features.Faq
         public const int MaxQuestion = 200;
         public const int MaxAnswer = 4000;
 
-        [GeneratedRegex("^[a-z0-9-]+$")]
+        /// <summary>Anchors the page layout already uses as element ids, such as the skip link target.</summary>
+        public static readonly string[] ReservedAnchors = ["main"];
+
+        [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")]
         private static partial Regex AnchorPattern();
 
         public FaqInputValidator()
@@ -46,7 +49,9 @@ namespace altinnendata_api.Features.Faq
                 {
                     RuleFor(x => x.Anchor)
                         .Must(a => AnchorPattern().IsMatch(a.Trim()))
-                        .WithMessage("The anchor may only contain lowercase letters a to z, digits and hyphens.")
+                        .WithMessage("The anchor may only contain lowercase letters a to z, digits and hyphens, and must start and end with a letter or digit.")
+                        .Must(a => !ReservedAnchors.Contains(a.Trim()))
+                        .WithMessage(a => $"The anchor \"{a.Anchor.Trim()}\" is reserved by the page layout. Choose another.")
                         .Must(a => a.Trim().Length <= MaxAnchor)
                         .WithMessage($"The anchor must be at most {MaxAnchor} characters.");
                 });

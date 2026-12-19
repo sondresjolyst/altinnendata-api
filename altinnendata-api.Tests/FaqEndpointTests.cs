@@ -72,6 +72,15 @@ public class FaqEndpointTests(BadRequestsTests.ApiFactory factory) : IClassFixtu
     }
 
     [Fact]
+    public async Task EmptyLocale_Answers400_WithALocaleError()
+    {
+        var response = await factory.CreateClient().GetAsync("/api/faq?locale=", Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("locale", KeysOf((await JsonOf(response)).GetProperty("errors")));
+    }
+
+    [Fact]
     public async Task Admin_CreateUpdateListAndDelete_UseTheDocumentedShapes()
     {
         var client = await AdminAsync();
