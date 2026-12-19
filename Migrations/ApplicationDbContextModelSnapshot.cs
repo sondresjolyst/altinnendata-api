@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261219203324_AddPartTranslations";
+    public override string LastMigrationId => "20261219183646_AddContentVersions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -963,6 +963,79 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("ComponentPartTranslations");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ContentVersion", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Action")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<string>("ClientName")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("EntityId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("EntityType")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<int>("Number")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Snapshot")
+                    .IsRequired()
+                    .HasColumnType("jsonb");
+
+                b.Property<string>("Source")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<string>("Summary")
+                    .IsRequired()
+                    .HasMaxLength(500)
+                    .HasColumnType("character varying(500)");
+
+                b.Property<string>("UserId")
+                    .HasMaxLength(450)
+                    .HasColumnType("character varying(450)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("EntityType", "EntityId", "Number")
+                    .IsUnique();
+
+                b.ToTable("ContentVersions");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ContentVersionImage", b =>
+            {
+                b.Property<long>("ContentVersionId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("ContentImageId")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.HasKey("ContentVersionId", "ContentImageId");
+
+                b.HasIndex("ContentImageId");
+
+                b.ToTable("ContentVersionImages");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.Enquiry", b =>
@@ -2071,6 +2144,25 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("ComponentPart");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.ContentVersionImage", b =>
+            {
+                b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "ContentImage")
+                    .WithMany()
+                    .HasForeignKey("ContentImageId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("altinnendata_api.Models.ContentVersion", "ContentVersion")
+                    .WithMany("Images")
+                    .HasForeignKey("ContentVersionId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("ContentImage");
+
+                b.Navigation("ContentVersion");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.Enquiry", b =>
             {
                 b.HasOne("altinnendata_api.Models.User", "AssignedUser")
@@ -2240,6 +2332,11 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
         modelBuilder.Entity("altinnendata_api.Models.ComponentPart", b =>
             {
                 b.Navigation("Translations");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ContentVersion", b =>
+            {
+                b.Navigation("Images");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.FaqItem", b =>

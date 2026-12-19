@@ -27,6 +27,8 @@ namespace altinnendata_api.Models
         public DbSet<Article> Articles { get; set; }
         public DbSet<ArticleTranslation> ArticleTranslations { get; set; }
         public DbSet<ArticleImage> ArticleImages { get; set; }
+        public DbSet<ContentVersion> ContentVersions { get; set; }
+        public DbSet<ContentVersionImage> ContentVersionImages { get; set; }
         public DbSet<ArticleSlugRedirect> ArticleSlugRedirects { get; set; }
         public DbSet<FaqItem> FaqItems { get; set; }
         public DbSet<FaqItemTranslation> FaqItemTranslations { get; set; }
@@ -290,6 +292,29 @@ namespace altinnendata_api.Models
                 .OnDelete(DeleteBehavior.Cascade);
 
             modelBuilder.Entity<ArticleImage>()
+                .HasOne(i => i.ContentImage)
+                .WithMany()
+                .HasForeignKey(i => i.ContentImageId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ContentVersion>()
+                .HasIndex(v => new { v.EntityType, v.EntityId, v.Number })
+                .IsUnique();
+
+            modelBuilder.Entity<ContentVersion>()
+                .Property(v => v.Snapshot)
+                .HasColumnType("jsonb");
+
+            modelBuilder.Entity<ContentVersionImage>()
+                .HasKey(i => new { i.ContentVersionId, i.ContentImageId });
+
+            modelBuilder.Entity<ContentVersionImage>()
+                .HasOne(i => i.ContentVersion)
+                .WithMany(v => v.Images)
+                .HasForeignKey(i => i.ContentVersionId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ContentVersionImage>()
                 .HasOne(i => i.ContentImage)
                 .WithMany()
                 .HasForeignKey(i => i.ContentImageId)
