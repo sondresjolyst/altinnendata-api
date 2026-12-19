@@ -96,6 +96,41 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
         });
     }
 
+    [Theory]
+    [InlineData("GET", "/api/articles/1/versions")]
+    [InlineData("GET", "/api/articles/1/versions/1")]
+    [InlineData("POST", "/api/articles/1/versions/1/restore")]
+    [InlineData("GET", "/api/faq/1/versions")]
+    [InlineData("GET", "/api/faq/1/versions/1")]
+    [InlineData("POST", "/api/faq/1/versions/1/restore")]
+    [InlineData("GET", "/api/content-changes")]
+    public async Task SignedOut_ContentVersionRoutes_Answer401(string method, string path)
+    {
+        var client = _factory.CreateClient();
+
+        var response = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public void ContentVersionEndpoints_RequireAdmin()
+    {
+        var endpoints = _factory.Services.GetServices<EndpointDataSource>()
+            .SelectMany(s => s.Endpoints)
+            .OfType<RouteEndpoint>()
+            .Where(e => e.RoutePattern.RawText is { } raw
+                        && (raw.Contains("/versions", StringComparison.Ordinal) || raw == "/api/content-changes"))
+            .ToList();
+        Assert.Equal(7, endpoints.Count);
+
+        Assert.All(endpoints, e =>
+        {
+            Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == "Admin");
+            Assert.Null(e.Metadata.GetMetadata<IAllowAnonymous>());
+        });
+    }
+
     [Fact]
     public void NoEndpoint_IsBothAdminOnlyAndAnonymous()
     {
