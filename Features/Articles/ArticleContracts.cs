@@ -1,4 +1,7 @@
 using System.Text.Json;
+using FluentValidation;
+using altinnendata_api.Constants;
+using altinnendata_api.Helpers;
 
 namespace altinnendata_api.Features.Articles
 {
@@ -52,5 +55,84 @@ namespace altinnendata_api.Features.Articles
         public const string Found = "found";
         public const string Moved = "moved";
         public const string OtherLocale = "otherLocale";
+    }
+
+    /// <summary>One translation as the admin editor saves it. <c>Sections</c> is the body as a JSON array.</summary>
+    public record ArticleTranslationInput(string Locale, string Title, string Summary, JsonElement Sections);
+
+    /// <summary>
+    /// An article as the admin editor saves it. A blank <c>Slug</c> keeps the current slug, or on create
+    /// takes one from the Norwegian title.
+    /// </summary>
+    public record ArticleInput(string? Slug, bool Published, string? CoverImageId, List<ArticleTranslationInput> Translations);
+
+    public class ArticleInputValidator : AbstractValidator<ArticleInput>
+    {
+        public const int MaxSlug = 160;
+        public const int MaxTitle = 200;
+        public const int MaxSummary = 300;
+        public const int MaxImageId = 32;
+
+        public ArticleInputValidator()
+        {
+            RuleFor(x => x.Slug)
+                .Must(s => Slugify.Create(s!).Length > 0)
+                .WithMessage("The slug must contain letters or digits.")
+                .Must(s => Slugify.Create(s!).Length <= MaxSlug)
+                .WithMessage($"The slug must be at most {MaxSlug} characters.")
+                .When(x => !string.IsNullOrWhiteSpace(x.Slug));
+
+            RuleFor(x => x.CoverImageId).MaximumLength(MaxImageId);
+
+            // What the public page needs: a cover for the list and a summary in every language it is shown in.
+            RuleFor(x => x.CoverImageId)
+                .NotEmpty()
+                .When(x => x.Published)
+                .WithMessage("An article needs a cover image before it is published.");
+
+            RuleFor(x => x.Translations)
+                .NotEmpty().WithMessage("At least one translation is required.");
+
+            RuleFor(x => x.Translations)
+                .Must(list => list.Any(t => t != null && string.Equals(t.Locale, Locales.Default, StringComparison.OrdinalIgnoreCase)))
+                .WithMessage($"A translation for the default locale ({Locales.Default}) is required.")
+                .When(x => x.Translations is { Count: > 0 });
+
+            RuleFor(x => x.Translations)
+                .Must(list => list.Select(t => t?.Locale?.ToLowerInvariant()).Distinct().Count() == list.Count)
+                .WithMessage("Each locale may only appear once.")
+                .When(x => x.Translations is { Count: > 0 });
+
+            RuleForEach(x => x.Translations).NotNull().ChildRules(t =>
+            {
+                t.RuleFor(x => x.Locale)
+                    .NotEmpty()
+                    .Must(Locales.IsSupported).WithMessage("Unsupported locale.");
+                t.RuleFor(x => x.Title)
+                    .Must(title => !string.IsNullOrWhiteSpace(title)).WithMessage("A title is required.")
+                    .Must(title => title == null || title.Trim().Length <= MaxTitle)
+                    .WithMessage($"The title must be at most {MaxTitle} characters.");
+                t.RuleFor(x => x.Summary)
+                    .Must(summary => summary == null || summary.Trim().Length <= MaxSummary)
+                    .WithMessage($"The summary must be at most {MaxSummary} characters.");
+                t.RuleFor(x => x.Sections).Custom((sections, context) =>
+                {
+                    if (sections.ValueKind == JsonValueKind.Undefined)
+                    {
+                        context.AddFailure("Sections are required.");
+                        return;
+                    }
+                    foreach (var error in ArticleSections.Parse(sections.GetRawText()).Errors)
+                        context.AddFailure(error);
+                });
+            });
+
+            RuleForEach(x => x.Translations).ChildRules(t =>
+            {
+                t.RuleFor(x => x.Summary)
+                    .Must(summary => !string.IsNullOrWhiteSpace(summary))
+                    .WithMessage("Every translation needs a summary before the article is published.");
+            }).When(x => x.Published);
+        }
     }
 }

@@ -71,11 +71,15 @@ namespace altinnendata_api.Features.Articles
             return TypedResults.Ok(new ArticleLookupDto(ArticleLookupStatus.Found, row.Slug, ArticleMapping.ToDetail(row, translation)));
         }
 
-        public static async Task<IResult> GetForEdit(int id, ApplicationDbContext db, CancellationToken ct)
-        {
-            var row = await Rows(db.Articles.AsNoTracking().Where(a => a.Id == id), withSections: true)
+        /// <summary>The article with every translation and its sections, as the admin editor loads it.</summary>
+        internal static Task<ArticleRow?> FindForEditAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
+            Rows(db.Articles.AsNoTracking().Where(a => a.Id == id), withSections: true)
                 .AsSingleQuery()
                 .FirstOrDefaultAsync(ct);
+
+        public static async Task<IResult> GetForEdit(int id, ApplicationDbContext db, CancellationToken ct)
+        {
+            var row = await FindForEditAsync(id, db, ct);
             if (row == null) return TypedResults.NotFound();
             return TypedResults.Ok(ArticleMapping.ToAdmin(row));
         }

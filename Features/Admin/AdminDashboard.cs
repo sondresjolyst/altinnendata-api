@@ -38,6 +38,7 @@ namespace altinnendata_api.Features.Admin
                 SoldWithoutDate = sold.Count(b => !b.SoldOn.HasValue),
                 CatalogParts = await db.ComponentParts.CountAsync(ct),
                 ContentImages = await db.ContentImages.CountAsync(ct),
+                Articles = await db.Articles.CountAsync(ct),
                 StorageUsedBytes = usage.StorageUsedBytes,
                 DiskTotalBytes = usage.DiskTotalBytes,
                 DiskFreeBytes = usage.DiskFreeBytes
