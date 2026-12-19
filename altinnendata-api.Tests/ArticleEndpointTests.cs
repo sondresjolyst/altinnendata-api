@@ -40,6 +40,17 @@ public class ArticleEndpointTests(BadRequestsTests.ApiFactory factory) : IClassF
     }
 
     [Fact]
+    public async Task Detail_SignedOut_IsPublic()
+    {
+        var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/api/articles/some-slug", TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
     public async Task List_SignedOut_IsPublic()
     {
         var client = factory.CreateClient();

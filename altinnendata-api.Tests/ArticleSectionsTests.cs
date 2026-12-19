@@ -154,6 +154,26 @@ public class ArticleSectionsTests
     public void Errors_name_the_section_index()
     {
         var result = ArticleSections.Parse(Arr(Text(), Text(), "{\"id\":\"c\",\"type\":\"image\",\"visible\":true,\"imageId\":\"i\",\"layout\":\"full\"}"));
-        Assert.Contains("sections[2].alt is required", result.Errors);
+        Assert.Contains(new ArticleSectionError("Sections[2].Alt", "sections[2].alt is required"), result.Errors);
+    }
+
+    [Theory]
+    [InlineData("{}", "Sections", "sections must be an array")]
+    [InlineData("[", "Sections", "sections is not valid JSON")]
+    [InlineData("[7]", "Sections[0]", "sections[0] must be an object")]
+    [InlineData("[{\"type\":\"video\"}]", "Sections[0].Type", "sections[0].type must be text or image")]
+    [InlineData("[{\"id\":\"a\",\"type\":\"text\",\"visible\":true,\"imageId\":\"x\"}]", "Sections[0].ImageId", "sections[0].imageId is not allowed on a text section")]
+    [InlineData("[{\"id\":\"a\",\"type\":\"text\",\"visible\":\"yes\"}]", "Sections[0].Visible", "sections[0].visible must be true or false")]
+    public void Errors_carry_the_path_of_the_field(string json, string path, string message)
+    {
+        var result = ArticleSections.Parse(json);
+        Assert.Contains(new ArticleSectionError(path, message), result.Errors);
+    }
+
+    [Fact]
+    public void A_field_error_names_the_field_in_the_api_key_style()
+    {
+        var result = ArticleSections.Parse(Arr(Text(), Image(Str("caption", ArticleSections.MaxCaption + 1))));
+        Assert.Equal([new ArticleSectionError("Sections[1].Caption", $"sections[1].caption must be at most {ArticleSections.MaxCaption} characters")], result.Errors);
     }
 }

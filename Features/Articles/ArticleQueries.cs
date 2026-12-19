@@ -12,14 +12,16 @@ namespace altinnendata_api.Features.Articles
 
         /// <summary>
         /// Articles as rows with their translations. An article has at most one translation a locale, so the
-        /// join adds a row per locale and no more. Pass <paramref name="withSections"/> to read the bodies too.
+        /// join adds a row per locale and no more. Pass <paramref name="withSections"/> to read the bodies too, and
+        /// <paramref name="sectionsLocale"/> to read only the body in that locale.
         /// </summary>
-        private static IQueryable<ArticleRow> Rows(IQueryable<Article> articles, bool withSections) =>
+        private static IQueryable<ArticleRow> Rows(IQueryable<Article> articles, bool withSections, string? sectionsLocale = null) =>
             articles.Select(a => new ArticleRow(
                 a.Id, a.Slug, a.Published, a.PublishedAt, a.UpdatedAt, a.CoverImageId,
                 a.Translations
                     .OrderBy(t => t.Id)
-                    .Select(t => new ArticleTranslationRow(t.Locale, t.Title, t.Summary, withSections ? t.SectionsJson : "[]"))
+                    .Select(t => new ArticleTranslationRow(t.Locale, t.Title, t.Summary,
+                        withSections && (sectionsLocale == null || t.Locale == sectionsLocale) ? t.SectionsJson : "[]"))
                     .ToList()));
 
         public static async Task<IResult> GetAll(HttpContext http, ApplicationDbContext db, CancellationToken ct,
@@ -48,7 +50,7 @@ namespace altinnendata_api.Features.Articles
         {
             var resolved = Locales.Normalize(locale);
 
-            var row = await Rows(db.Articles.AsNoTracking().Where(a => a.Published && a.Slug == slug), withSections: true)
+            var row = await Rows(db.Articles.AsNoTracking().Where(a => a.Published && a.Slug == slug), withSections: true, sectionsLocale: resolved)
                 .AsSingleQuery()
                 .FirstOrDefaultAsync(ct);
 

@@ -51,13 +51,23 @@ public class ArticleValidatorTests
     {
         var errors = Errors(Input(Translation(), Translation("en", sections: "[{\"id\":\"a\",\"type\":\"video\",\"visible\":true}]")));
 
-        var messages = Assert.Contains("Translations[1].Sections", errors);
-        Assert.Contains("sections[0].type must be text or image", messages);
+        var messages = Assert.Contains("Translations[1].Sections[0].Type", errors);
+        Assert.Equal(["sections[0].type must be text or image"], messages);
+        Assert.DoesNotContain("Translations[1].Sections", errors.Keys);
+    }
+
+    [Fact]
+    public void A_section_field_error_is_keyed_by_its_full_path()
+    {
+        var errors = Errors(Input(Translation(sections:
+            "[{\"id\":\"a\",\"type\":\"text\",\"visible\":true},{\"id\":\"b\",\"type\":\"image\",\"visible\":true,\"imageId\":\"i\",\"alt\":\"\",\"layout\":\"full\"}]")));
+
+        Assert.Equal(["sections[1].alt is required"], Assert.Contains("Translations[0].Sections[1].Alt", errors));
     }
 
     [Fact]
     public void Sections_that_are_not_an_array_are_refused() =>
-        Assert.Contains("Translations[0].Sections", Errors(Input(Translation(sections: "{}"))).Keys);
+        Assert.Equal(["sections must be an array"], Assert.Contains("Translations[0].Sections", Errors(Input(Translation(sections: "{}")))));
 
     [Fact]
     public void Missing_sections_are_refused() =>
@@ -356,7 +366,8 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         var result = await ArticleCommands.Create(Draft(No(), En(sections: Sections(known, "missing"))), db, Ct);
 
         var problem = Assert.IsType<ValidationProblem>(result);
-        Assert.Contains("Translations[1].Sections", problem.ProblemDetails.Errors.Keys);
+        Assert.Equal(["Translations[1].Sections[1].ImageId"], problem.ProblemDetails.Errors.Keys);
+        Assert.Equal(["Image missing does not exist."], problem.ProblemDetails.Errors["Translations[1].Sections[1].ImageId"]);
     }
 
     [Fact]

@@ -134,6 +134,24 @@ public class ArticleQueryTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Lookup_ReadsOnlyTheBodyOfTheRequestedLocale()
+    {
+        await using var seed = await SeedListAsync(postgres);
+        var log = new SqlLog();
+        await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(seed.Database.GetConnectionString())
+            .AddInterceptors(log)
+            .Options);
+
+        var found = await LookupAsync(db, "new", "en");
+
+        Assert.Equal("New", found.Article!.Title);
+        Assert.NotEmpty(found.Article.Sections.EnumerateArray());
+        var bodies = Assert.Single(log.Commands, sql => sql.Contains("SectionsJson"));
+        Assert.Matches(@"CASE\s+WHEN\s+\S*""Locale"" = @", bodies);
+    }
+
+    [Fact]
     public async Task Locales_FollowTheSupportedOrder_WhateverOrderTheyWereSaved()
     {
         await using var db = await postgres.NewContextAsync();

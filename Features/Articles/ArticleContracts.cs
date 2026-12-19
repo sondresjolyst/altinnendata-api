@@ -122,8 +122,9 @@ namespace altinnendata_api.Features.Articles
                         context.AddFailure("Sections are required.");
                         return;
                     }
+                    // Each error is keyed by its section field, for example Translations[0].Sections[3].Alt.
                     foreach (var error in ArticleSections.Parse(sections.GetRawText()).Errors)
-                        context.AddFailure(error);
+                        context.AddFailure(error.Path, error.Message);
                 });
             });
 

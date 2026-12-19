@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using altinnendata_api.Constants;
@@ -248,18 +249,36 @@ namespace altinnendata_api.Features.Articles
             if (Cover(input) is { } cover && !known.Contains(cover))
                 errors[nameof(ArticleInput.CoverImageId)] = ["That image does not exist."];
 
-            for (var i = 0; i < sections.Count; i++)
+            for (var i = 0; i < input.Translations.Count; i++)
             {
-                var missing = sections[i].ImageIds.Where(id => !known.Contains(id)).ToList();
-                if (missing.Count > 0)
-                    errors[$"{nameof(ArticleInput.Translations)}[{i}].{nameof(ArticleTranslationInput.Sections)}"] =
-                        missing.Select(id => $"Image {id} does not exist.").ToArray();
+                foreach (var (index, imageId) in SectionImages(input.Translations[i].Sections))
+                {
+                    if (!known.Contains(imageId))
+                        errors[$"{nameof(ArticleInput.Translations)}[{i}].{ArticleSections.RootPath}[{index}].ImageId"] =
+                            [$"Image {imageId} does not exist."];
+                }
             }
 
             return errors.Count == 0 ? null : TypedResults.ValidationProblem(errors);
         }
 
-        private static string? Cover(ArticleInput input) =>
+        /// <summary>The image id of every image section, with the index of its section.</summary>
+        private static IEnumerable<(int Index, string ImageId)> SectionImages(JsonElement sections)
+        {
+            if (sections.ValueKind != JsonValueKind.Array) yield break;
+            var index = 0;
+            foreach (var section in sections.EnumerateArray())
+            {
+                if (section.ValueKind == JsonValueKind.Object
+                    && section.TryGetProperty("imageId", out var id)
+                    && id.ValueKind == JsonValueKind.String
+                    && id.GetString() is { Length: > 0 } imageId)
+                    yield return (index, imageId);
+                index++;
+            }
+        }
+
+                private static string? Cover(ArticleInput input) =>
             string.IsNullOrWhiteSpace(input.CoverImageId) ? null : input.CoverImageId.Trim();
 
         private static string? ExplicitSlug(ArticleInput input) =>
