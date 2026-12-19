@@ -122,4 +122,75 @@ public class ArticleMarkdownTests
         }));
         Assert.Equal(md.TrimEnd(), rebuilt);
     }
+
+    [Fact]
+    public void A_reference_definition_at_the_end_of_a_run_stays_intact()
+    {
+        var split = ArticleMarkdown.Split("Intro\n\n[ref]: http://x\n\n## H\n\nx");
+        Assert.Equal("Intro\n\n[ref]: http://x", Text(split.Blocks[0]).Body);
+        Assert.Equal("x", Text(split.Blocks[1]).Body);
+    }
+
+    [Fact]
+    public void A_reference_definition_at_the_end_of_the_input_stays_intact()
+    {
+        var split = ArticleMarkdown.Split("## H\n\nSee [a][ref].\n\n[ref]: http://x \"Title\"");
+        Assert.Equal("See [a][ref].\n\n[ref]: http://x \"Title\"", Text(Assert.Single(split.Blocks)).Body);
+    }
+
+    [Theory]
+    [InlineData("Intro\n\n[ref]: http://x\n\n## H\n\nx")]
+    [InlineData("a  \nhard break\n\n## H\n\nb\\\nbackslash break\n\n![i](u.png)\n\n[r]: http://y\n")]
+    [InlineData("## A\r\n\r\n[r]: http://y\r\n\r\n![i](u.png)\r\n\r\n## B\r\n\r\ntext [r]\r\n")]
+    [InlineData("## T\n\ntext\n\n- l1\n- l2\n\n![x](a.png)\n![y](b.png)\n")]
+    public void Bodies_and_image_markers_equal_the_input_ignoring_whitespace(string md)
+    {
+        var rebuilt = string.Concat(ArticleMarkdown.Split(md).Blocks.Select(b => b switch
+        {
+            TextBlock t => (t.Heading is null ? "" : "##" + t.Heading) + t.Body,
+            ImageBlock i => $"![{i.Alt}]({i.Url})",
+            _ => "",
+        }));
+        static string Squash(string s) => new(s.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        Assert.Equal(Squash(md), Squash(rebuilt));
+    }
+
+    [Fact]
+    public void A_reference_style_image_stays_text()
+    {
+        var md = "![a][r]\n\n[r]: http://x/i.png";
+        var block = Text(Assert.Single(ArticleMarkdown.Split(md).Blocks));
+        Assert.Equal(md, block.Body);
+    }
+
+    [Fact]
+    public void An_empty_heading_gives_a_null_heading()
+    {
+        var block = Text(Assert.Single(ArticleMarkdown.Split("##\n\nbody").Blocks));
+        Assert.Null(block.Heading);
+        Assert.Equal("body", block.Body);
+    }
+
+    [Fact]
+    public void Adjacent_image_lines_in_one_paragraph_stay_text()
+    {
+        var md = "![a](1.png)\n![b](2.png)";
+        Assert.Equal(md, Text(Assert.Single(ArticleMarkdown.Split(md).Blocks)).Body);
+    }
+
+    [Fact]
+    public void A_setext_level_two_heading_splits()
+    {
+        var split = ArticleMarkdown.Split("Title\n-----\n\ntext");
+        var block = Text(Assert.Single(split.Blocks));
+        Assert.Equal("Title", block.Heading);
+        Assert.Equal("text", block.Body);
+    }
+
+    [Fact]
+    public void An_image_title_is_dropped()
+    {
+        var image = Assert.IsType<ImageBlock>(Assert.Single(ArticleMarkdown.Split("![a](u.png \"t\")").Blocks));
+        Assert.Equal("u.png", image.Url);
+    }
 }
