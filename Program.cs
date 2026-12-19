@@ -108,7 +108,10 @@ namespace altinnendata_api
 
             builder.Services.AddAppKitJwtBearer<User>(u => !u.IsDeleted);
             builder.Services.AddAppKitMcp<User, ApplicationDbContext>(builder.Configuration.GetSection("Mcp"), isActive: u => !u.IsDeleted);
-            builder.Services.AddAppKitMcpServer();
+            builder.Services.AddScoped<altinnendata_api.Features.Mcp.McpCaller>();
+            builder.Services.AddAppKitMcpServer()
+                .WithTools<altinnendata_api.Features.Mcp.ContentReadTools>()
+                .WithTools<altinnendata_api.Features.Mcp.ContentWriteTools>();
 
             builder.Services.AddAppKitHealthChecks<ApplicationDbContext>();
 
