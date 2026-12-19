@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.19.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.3...v1.19.0) (2026-12-19)
+
+
+### Features
+
+* **articles:** articles with sections and images ([#210](https://github.com/sondresjolyst/altinnendata-api/issues/210)) ([697aba7](https://github.com/sondresjolyst/altinnendata-api/commit/697aba7c22459e2e962fec19c856b7b9cc471298))
+
 ## [1.18.3](https://github.com/sondresjolyst/altinnendata-api/compare/v1.18.2...v1.18.3) (2026-12-19)
 
 
