@@ -15,7 +15,6 @@ public sealed class PostgresDatabase : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:18")
         .WithLogger(NullLogger.Instance)
-        // Each test database keeps its own idle connection pool, so a long run passes the default limit of 100.
         .WithCommand("-c", "max_connections=500")
         .Build();
 
@@ -28,7 +27,10 @@ public sealed class PostgresDatabase : IAsyncLifetime
     {
         var connectionString = new NpgsqlConnectionStringBuilder(_container.GetConnectionString())
         {
-            Database = $"test_{Guid.NewGuid():N}"
+            Database = $"test_{Guid.NewGuid():N}",
+            // Every test database would otherwise keep its own idle pool open until the run ends,
+            // so the connection count grows with the number of tests.
+            Pooling = false
         }.ConnectionString;
 
         var db = Create(connectionString);
