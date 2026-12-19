@@ -139,10 +139,10 @@ namespace altinnendata_api.Features.Builds
         {
             public void Map(IEndpointRouteBuilder app)
             {
-                var group = app.MapGroup("/api/builds").AllowAnonymous();
-                group.MapGet("", GetAll);
+                var group = app.MapGroup("/api/builds");
+                group.MapGet("", GetAll).AllowAnonymous();
                 group.MapGet("{id:int}/edit", GetForEdit).RequireAuthorization(Policies.Admin);
-                group.MapGet("{slug}", GetBySlug);
+                group.MapGet("{slug}", GetBySlug).AllowAnonymous();
             }
         }
     }
