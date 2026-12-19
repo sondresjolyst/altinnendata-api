@@ -42,6 +42,18 @@ public class AdminSlicesTests : TestBase
     }
 
     [Fact]
+    public async Task GetStats_CountsArticles()
+    {
+        await using var db = CreateDbContext();
+        db.Articles.AddRange(new Article { Slug = "a", Published = true }, new Article { Slug = "b" });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var ok = Assert.IsType<Ok<AdminStatsDto>>(await AdminDashboard.GetStats(db, new FakeStorageUsage(), TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, ok.Value!.Articles);
+    }
+
+    [Fact]
     public async Task GetStats_ReturnsTheContentImageStoreUsage()
     {
         await using var db = CreateDbContext();

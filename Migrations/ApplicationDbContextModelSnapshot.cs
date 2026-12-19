@@ -16,13 +16,13 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206071937_AddGoogleAnalyticsId";
+    public override string LastMigrationId => "20261218214617_AddArticles";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
 #pragma warning disable 612, 618
         modelBuilder
-            .HasAnnotation("ProductVersion", "11.0.0")
+            .HasAnnotation("ProductVersion", "11.0.1")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -590,6 +590,115 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("DailyStatSnapshots");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.Article", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("CoverImageId")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("Published")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTime?>("PublishedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Slug")
+                    .IsRequired()
+                    .HasMaxLength(160)
+                    .HasColumnType("character varying(160)");
+
+                b.Property<DateTime>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CoverImageId");
+
+                b.HasIndex("Slug")
+                    .IsUnique();
+
+                b.ToTable("Articles");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ArticleImage", b =>
+            {
+                b.Property<int>("ArticleId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("ContentImageId")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.HasKey("ArticleId", "ContentImageId");
+
+                b.HasIndex("ContentImageId");
+
+                b.ToTable("ArticleImages");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ArticleSlugRedirect", b =>
+            {
+                b.Property<string>("OldSlug")
+                    .HasMaxLength(160)
+                    .HasColumnType("character varying(160)");
+
+                b.Property<int>("ArticleId")
+                    .HasColumnType("integer");
+
+                b.HasKey("OldSlug");
+
+                b.HasIndex("ArticleId");
+
+                b.ToTable("ArticleSlugRedirects");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ArticleTranslation", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int>("ArticleId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Locale")
+                    .IsRequired()
+                    .HasMaxLength(10)
+                    .HasColumnType("character varying(10)");
+
+                b.Property<string>("SectionsJson")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Summary")
+                    .IsRequired()
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ArticleId", "Locale")
+                    .IsUnique();
+
+                b.ToTable("ArticleTranslations");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.BuildClass", b =>
@@ -1718,6 +1827,57 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("ContentImage");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.Article", b =>
+            {
+                b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "CoverImage")
+                    .WithMany()
+                    .HasForeignKey("CoverImageId")
+                    .OnDelete(DeleteBehavior.SetNull);
+
+                b.Navigation("CoverImage");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ArticleImage", b =>
+            {
+                b.HasOne("altinnendata_api.Models.Article", "Article")
+                    .WithMany("Images")
+                    .HasForeignKey("ArticleId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "ContentImage")
+                    .WithMany()
+                    .HasForeignKey("ContentImageId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Article");
+
+                b.Navigation("ContentImage");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ArticleSlugRedirect", b =>
+            {
+                b.HasOne("altinnendata_api.Models.Article", "Article")
+                    .WithMany("Redirects")
+                    .HasForeignKey("ArticleId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Article");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ArticleTranslation", b =>
+            {
+                b.HasOne("altinnendata_api.Models.Article", "Article")
+                    .WithMany("Translations")
+                    .HasForeignKey("ArticleId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Article");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.BuildClassTranslation", b =>
             {
                 b.HasOne("altinnendata_api.Models.BuildClass", "BuildClass")
@@ -1887,6 +2047,15 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
         modelBuilder.Entity("SjolystInnovation.AppKit.Storage.Images.ContentImage", b =>
             {
                 b.Navigation("Variants");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.Article", b =>
+            {
+                b.Navigation("Images");
+
+                b.Navigation("Redirects");
+
+                b.Navigation("Translations");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.BuildClass", b =>
