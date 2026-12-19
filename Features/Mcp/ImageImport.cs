@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Options;
 using SjolystInnovation.AppKit.Mcp;
 using SjolystInnovation.AppKit.Storage;
 using SjolystInnovation.AppKit.Storage.Images;
@@ -19,10 +19,15 @@ namespace altinnendata_api.Features.Mcp
     public sealed partial class ImageImport(
         IHttpClientFactory httpClientFactory,
         IContentImageService images,
+        IOptions<AppKitContentImagesOptions> imageOptions,
         ILogger<ImageImport> logger)
     {
         public const string HttpClientName = "ImageImport";
         public const int MaxBytes = 15 * 1024 * 1024;
+        public const string UserAgent = "Altinnendata-ImageImport/1.0";
+
+        /// <summary>The largest download in bytes: 15 MB, or the image store's own limit when that is lower.</summary>
+        public long Limit => Math.Min(MaxBytes, imageOptions.Value.MaxImageBytes);
         public const int MaxRedirects = 2;
         public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(20);
 
@@ -43,7 +48,7 @@ namespace altinnendata_api.Features.Mcp
 
         public async Task<ImageImportResult> FromUrlAsync(string url, string? userId, CancellationToken ct)
         {
-            if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri))
+            if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) || !uri.IsAbsoluteUri || uri.UserInfo.Length > 0)
             {
                 return Fail("The image URL is not valid.");
             }
@@ -67,9 +72,9 @@ namespace altinnendata_api.Features.Mcp
                 LogDownloadFailed(logger, ex, uri.Host);
                 return Fail("The image could not be downloaded.");
             }
-            catch (AppKitFileRefusedException)
+            catch (AppKitFileRefusedException ex)
             {
-                return Fail("The file is not an image.");
+                return Fail(ex.Message.Contains("exceeds", StringComparison.OrdinalIgnoreCase) ? TooLarge() : "The file is not an image.");
             }
         }
 
@@ -87,6 +92,7 @@ namespace altinnendata_api.Features.Mcp
                 }
 
                 using var request = new HttpRequestMessage(HttpMethod.Get, current);
+                request.Headers.UserAgent.ParseAdd(UserAgent);
                 request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("image/*"));
                 using var response = await http
                     .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
@@ -126,15 +132,15 @@ namespace altinnendata_api.Features.Mcp
                 return Fail("The file is not an image.");
             }
 
-            if (response.Content.Headers.ContentLength > MaxBytes)
+            if (response.Content.Headers.ContentLength > Limit)
             {
-                return Fail(TooLarge);
+                return Fail(TooLarge());
             }
 
-            var body = await ReadCappedAsync(response.Content, ct).ConfigureAwait(false);
+            var body = await ReadCappedAsync(response.Content, Limit, ct).ConfigureAwait(false);
             if (body is null)
             {
-                return Fail(TooLarge);
+                return Fail(TooLarge());
             }
 
             if (body.Length == 0)
@@ -147,7 +153,15 @@ namespace altinnendata_api.Features.Mcp
             return new ImageImportResult(image, null);
         }
 
-        private const string TooLarge = "The image is larger than 15 MB.";
+        private string TooLarge()
+        {
+            var limit = Limit;
+            var mb = 1024 * 1024;
+            var size = limit % mb == 0 ? $"{limit / mb} MB"
+                : limit >= mb ? $"{limit / (double)mb:0.#} MB"
+                : $"{Math.Max(1, limit / 1024)} KB";
+            return $"The image is larger than {size}.";
+        }
 
         /// <summary>Returns why the URL may not be fetched, or null when it may. A host name is checked again when it connects.</summary>
         private static string? Check(Uri uri)
@@ -166,7 +180,7 @@ namespace altinnendata_api.Features.Mcp
             return null;
         }
 
-        private static async Task<byte[]?> ReadCappedAsync(HttpContent content, CancellationToken ct)
+        private static async Task<byte[]?> ReadCappedAsync(HttpContent content, long limit, CancellationToken ct)
         {
             var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             await using (stream.ConfigureAwait(false))
@@ -176,7 +190,7 @@ namespace altinnendata_api.Features.Mcp
                 int read;
                 while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
                 {
-                    if (memory.Length + read > MaxBytes)
+                    if (memory.Length + read > limit)
                     {
                         return null;
                     }

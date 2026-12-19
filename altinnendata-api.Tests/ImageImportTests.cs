@@ -3,6 +3,10 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using SjolystInnovation.AppKit.Storage;
+using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.Mcp;
 using altinnendata_api.Models;
 using Xunit;
@@ -46,15 +50,18 @@ public class ImageImportTests : TestBase
     }
 
     private static (ImageImport Import, StubHandler Handler, ApplicationDbContext Db) Create(
-        Func<HttpRequestMessage, HttpResponseMessage> respond) =>
-        Create((r, _) => Task.FromResult(respond(r)));
+        Func<HttpRequestMessage, HttpResponseMessage> respond, long limit = ImageImport.MaxBytes) =>
+        Create((r, _) => Task.FromResult(respond(r)), limit);
+
+    private static IOptions<AppKitContentImagesOptions> Limit(long bytes) =>
+        Options.Create(new AppKitContentImagesOptions { MaxImageBytes = bytes });
 
     private static (ImageImport Import, StubHandler Handler, ApplicationDbContext Db) Create(
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond)
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond, long limit = ImageImport.MaxBytes)
     {
         var db = CreateDbContext();
         var handler = new StubHandler(respond);
-        return (new ImageImport(new StubFactory(handler), CreateImageService(db), NullLogger<ImageImport>.Instance), handler, db);
+        return (new ImageImport(new StubFactory(handler), CreateImageService(db), Limit(limit), NullLogger<ImageImport>.Instance), handler, db);
     }
 
     [Fact]
@@ -75,6 +82,7 @@ public class ImageImportTests : TestBase
     [InlineData("http://example.com/a.png")]
     [InlineData("ftp://example.com/a.png")]
     [InlineData("file:///etc/passwd")]
+    [InlineData("file:///relative/a.png")]
     public async Task RefusesANonHttpsUrl(string url)
     {
         var (import, handler, _) = Create(_ => Image(Png));
@@ -89,7 +97,9 @@ public class ImageImportTests : TestBase
     [Theory]
     [InlineData("")]
     [InlineData("not a url")]
-    [InlineData("/relative/a.png")]
+    [InlineData("relative/a.png")]
+    [InlineData("https://user:pw@example.com/a.png")]
+    [InlineData("https://user@example.com/a.png")]
     public async Task RefusesAnInvalidUrl(string url)
     {
         var (import, handler, _) = Create(_ => Image(Png));
@@ -221,6 +231,62 @@ public class ImageImportTests : TestBase
     }
 
     [Fact]
+    public async Task UsesTheStoresLowerLimitAndNamesIt()
+    {
+        var (streamed, _, _) = Create(_ => Image(new byte[3 * 1024 * 1024 + 1]), limit: 3 * 1024 * 1024);
+        Assert.Equal("The image is larger than 3 MB.", (await streamed.FromUrlAsync("https://example.com/a.png", null, default)).Error);
+
+        var read = false;
+        var (declared, _, _) = Create(_ =>
+        {
+            var content = new StreamContent(new CountingStream(() => read = true));
+            content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            content.Headers.ContentLength = 2 * 1024 * 1024 + 1;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }, limit: 2 * 1024 * 1024);
+        Assert.Equal("The image is larger than 2 MB.", (await declared.FromUrlAsync("https://example.com/a.png", null, default)).Error);
+        Assert.False(read);
+    }
+
+    [Fact]
+    public async Task TheStoresDefaultLimitIsNotExceeded()
+    {
+        var (import, _, db) = Create(_ => Image(new byte[5 * 1024 * 1024 + 1]), limit: new AppKitContentImagesOptions().MaxImageBytes);
+
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+
+        Assert.Equal("The image is larger than 5 MB.", result.Error);
+        Assert.Empty(db.ContentImages);
+    }
+
+    [Fact]
+    public async Task ASizeRefusalFromTheStoreIsNotReportedAsNotAnImage()
+    {
+        var images = new Mock<IContentImageService>();
+        images.Setup(i => i.CreateAsync(It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new AppKitFileRefusedException("The file exceeds the 5 MB limit."));
+        var handler = new StubHandler((_, _) => Task.FromResult(Image(Png)));
+        var import = new ImageImport(new StubFactory(handler), images.Object, Limit(ImageImport.MaxBytes), NullLogger<ImageImport>.Instance);
+
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+
+        Assert.Equal("The image is larger than 15 MB.", result.Error);
+    }
+
+    [Fact]
+    public async Task SendsAUserAgent()
+    {
+        var (import, handler, _) = Create(r =>
+        {
+            Assert.Equal("Altinnendata-ImageImport/1.0", r.Headers.UserAgent.ToString());
+            return Image(Png);
+        });
+
+        Assert.Null((await import.FromUrlAsync("https://example.com/a.png", null, default)).Error);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
     public async Task AnErrorStatusIsADownloadFailure()
     {
         var (import, _, _) = Create(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
@@ -291,7 +357,7 @@ public class ImageImportTests : TestBase
             using var provider = services.BuildServiceProvider();
             var db = CreateDbContext();
             var import = new ImageImport(
-                provider.GetRequiredService<IHttpClientFactory>(), CreateImageService(db), NullLogger<ImageImport>.Instance);
+                provider.GetRequiredService<IHttpClientFactory>(), CreateImageService(db), Limit(ImageImport.MaxBytes), NullLogger<ImageImport>.Instance);
 
             var result = await import.FromUrlAsync($"https://localhost:{port}/a.png", null, default);
 
