@@ -29,6 +29,8 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
     [Theory]
     [InlineData("/api/builds")]
     [InlineData("/api/builds/some-slug")]
+    [InlineData("/api/faq")]
+    [InlineData("/api/faq?locale=en")]
     public async Task SignedOut_PublicBuildRoutes_AreNotRefused(string path)
     {
         var client = _factory.CreateClient();
@@ -37,6 +39,16 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
 
         Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task SignedOut_FaqAdminList_Answers401()
+    {
+        var client = _factory.CreateClient();
+
+        var response = await client.GetAsync("/api/faq/admin", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Fact]

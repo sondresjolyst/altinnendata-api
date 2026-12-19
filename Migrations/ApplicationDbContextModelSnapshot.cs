@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261218214617_AddArticles";
+    public override string LastMigrationId => "20261219121253_AddFaq";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1019,6 +1019,73 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("Enquiries");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.FaqItem", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Anchor")
+                    .IsRequired()
+                    .HasMaxLength(80)
+                    .HasColumnType("character varying(80)");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("IsPublished")
+                    .HasColumnType("boolean");
+
+                b.Property<int>("SortOrder")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Anchor")
+                    .IsUnique();
+
+                b.ToTable("FaqItems");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.FaqItemTranslation", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Answer")
+                    .IsRequired()
+                    .HasMaxLength(4000)
+                    .HasColumnType("character varying(4000)");
+
+                b.Property<int>("FaqItemId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Locale")
+                    .IsRequired()
+                    .HasMaxLength(10)
+                    .HasColumnType("character varying(10)");
+
+                b.Property<string>("Question")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("FaqItemId", "Locale")
+                    .IsUnique();
+
+                b.ToTable("FaqItemTranslations");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.PcBuild", b =>
             {
                 var id = b.Property<int>("Id")
@@ -1939,6 +2006,17 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("AssignedUser");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.FaqItemTranslation", b =>
+            {
+                b.HasOne("altinnendata_api.Models.FaqItem", "FaqItem")
+                    .WithMany("Translations")
+                    .HasForeignKey("FaqItemId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("FaqItem");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.PcBuild", b =>
             {
                 b.HasOne("altinnendata_api.Models.BuildClass", "BuildClass")
@@ -2069,6 +2147,11 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
             });
 
         modelBuilder.Entity("altinnendata_api.Models.ComponentCondition", b =>
+            {
+                b.Navigation("Translations");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.FaqItem", b =>
             {
                 b.Navigation("Translations");
             });

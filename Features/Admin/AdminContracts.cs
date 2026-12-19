@@ -22,6 +22,7 @@ namespace altinnendata_api.Features.Admin
         public int CatalogParts { get; set; }
         public int ContentImages { get; set; }
         public int Articles { get; set; }
+        public int Faq { get; set; }
         public long StorageUsedBytes { get; set; }
         public long DiskTotalBytes { get; set; }
         public long DiskFreeBytes { get; set; }

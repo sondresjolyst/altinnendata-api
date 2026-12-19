@@ -27,6 +27,8 @@ namespace altinnendata_api.Models
         public DbSet<ArticleTranslation> ArticleTranslations { get; set; }
         public DbSet<ArticleImage> ArticleImages { get; set; }
         public DbSet<ArticleSlugRedirect> ArticleSlugRedirects { get; set; }
+        public DbSet<FaqItem> FaqItems { get; set; }
+        public DbSet<FaqItemTranslation> FaqItemTranslations { get; set; }
         public DbSet<BuildClass> BuildClasses { get; set; }
         public DbSet<BuildClassTranslation> BuildClassTranslations { get; set; }
         public DbSet<ComponentCondition> ComponentConditions { get; set; }
@@ -295,6 +297,20 @@ namespace altinnendata_api.Models
                 .HasOne(r => r.Article)
                 .WithMany(a => a.Redirects)
                 .HasForeignKey(r => r.ArticleId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<FaqItem>()
+                .HasIndex(f => f.Anchor)
+                .IsUnique();
+
+            modelBuilder.Entity<FaqItemTranslation>()
+                .HasIndex(t => new { t.FaqItemId, t.Locale })
+                .IsUnique();
+
+            modelBuilder.Entity<FaqItemTranslation>()
+                .HasOne(t => t.FaqItem)
+                .WithMany(f => f.Translations)
+                .HasForeignKey(t => t.FaqItemId)
                 .OnDelete(DeleteBehavior.Cascade);
 
             modelBuilder.Entity<PcBuildComponent>()
