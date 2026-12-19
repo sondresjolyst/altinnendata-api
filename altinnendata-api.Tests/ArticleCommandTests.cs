@@ -478,6 +478,69 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         Assert.Single(await db.Articles.AsNoTracking().ToListAsync(Ct));
     }
 
+    [Fact]
+    public async Task Concurrent_updates_adding_the_same_translation_give_a_neutral_conflict()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = await CreateAsync(db, Draft());
+        await using var other = postgres.NewContextOn(db);
+        await using var racing = RaceBeforeFirstSave.On(db, () => UpdateAsync(other, created.Id, Draft(No(), En())));
+
+        var result = await ArticleCommands.Update(created.Id, Draft(No(), En()), racing, CreateImageService(racing), Ct);
+
+        var problem = Assert.IsType<ProblemHttpResult>(result);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Contains("changed while saving", problem.ProblemDetails.Detail);
+    }
+
+    [Fact]
+    public async Task Concurrent_updates_adding_the_same_image_give_a_neutral_conflict()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var image = await NewImageAsync(db);
+        var created = await CreateAsync(db, Draft());
+        await using var other = postgres.NewContextOn(db);
+        await using var racing = RaceBeforeFirstSave.On(db, () => UpdateAsync(other, created.Id, Draft(No(sections: Sections(image)))));
+
+        var result = await ArticleCommands.Update(created.Id, Draft(No(sections: Sections(image))), racing, CreateImageService(racing), Ct);
+
+        var problem = Assert.IsType<ProblemHttpResult>(result);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Contains("changed while saving", problem.ProblemDetails.Detail);
+    }
+
+    [Fact]
+    public async Task A_slug_taken_by_another_article_during_an_update_gives_the_slug_conflict()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var first = await CreateAsync(db, Draft());
+        var second = await CreateAsync(db, Draft());
+        await using var other = postgres.NewContextOn(db);
+        await using var racing = RaceBeforeFirstSave.On(db, () => UpdateAsync(other, first.Id, Draft() with { Slug = "samme" }));
+
+        var result = await ArticleCommands.Update(second.Id, Draft() with { Slug = "samme" }, racing, CreateImageService(racing), Ct);
+
+        var problem = Assert.IsType<ProblemHttpResult>(result);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Contains("slug", problem.ProblemDetails.Detail);
+    }
+
+    [Fact]
+    public async Task Deleting_an_article_another_request_just_deleted_is_not_found()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var image = await NewImageAsync(db);
+        var created = await CreateAsync(db, Draft(No(sections: Sections(image))));
+        await using var other = postgres.NewContextOn(db);
+        await using var racing = RaceBeforeFirstSave.On(db, async () =>
+            Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, other, CreateImageService(other), Ct)));
+
+        var result = await ArticleCommands.Delete(created.Id, racing, CreateImageService(racing), Ct);
+
+        Assert.IsType<NotFound>(result);
+        Assert.False(await db.Articles.AnyAsync(a => a.Id == created.Id, Ct));
+    }
+
     /// <summary>Runs <paramref name="race"/> to the end just before the first save of the context goes to the database.</summary>
     private sealed class RaceBeforeFirstSave(Func<Task> race) : SaveChangesInterceptor
     {

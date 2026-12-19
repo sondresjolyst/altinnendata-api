@@ -50,12 +50,17 @@ namespace altinnendata_api.Features.Articles
                 {
                     await db.SaveChangesAsync(ct);
                 }
-                catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+                catch (DbUpdateException ex) when (IsSlugConflict(ex))
                 {
                     db.ChangeTracker.Clear();
                     // Another save took the slug after it was checked. A generated slug is worked out again.
                     if (explicitSlug != null || attempt == MaxSaveAttempts) return SlugTaken();
                     continue;
+                }
+                catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+                {
+                    db.ChangeTracker.Clear();
+                    return ArticleChanged();
                 }
                 catch (DbUpdateException ex) when (IsForeignKeyViolation(ex))
                 {
@@ -107,13 +112,22 @@ namespace altinnendata_api.Features.Articles
             {
                 await db.SaveChangesAsync(ct);
             }
-            catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+            catch (DbUpdateException ex) when (IsSlugConflict(ex))
             {
                 return SlugTaken();
+            }
+            catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+            {
+                return ArticleChanged();
             }
             catch (DbUpdateException ex) when (IsForeignKeyViolation(ex))
             {
                 return ImageGone();
+            }
+            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
+            {
+                // Another save deleted or replaced a row this one read.
+                return ArticleChanged();
             }
 
             await images.DeleteOrphansAsync(dropped, ct);
@@ -131,7 +145,15 @@ namespace altinnendata_api.Features.Articles
             if (article.CoverImageId != null) imageIds.Add(article.CoverImageId);
 
             db.Articles.Remove(article);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
+            {
+                // Another request deleted the article after it was read.
+                return TypedResults.NotFound();
+            }
             await images.DeleteOrphansAsync(imageIds.ToList(), ct);
             return TypedResults.NoContent();
         }
@@ -267,21 +289,30 @@ namespace altinnendata_api.Features.Articles
             return slug;
         }
 
-        private static bool IsUniqueViolation(Exception ex) => HasSqlState(ex, PostgresErrorCodes.UniqueViolation);
+        /// <summary>The keys that hold a slug: the live slug of an article and the old slugs that redirect.</summary>
+        private static readonly HashSet<string> SlugConstraints = ["IX_Articles_Slug", "PK_ArticleSlugRedirects"];
 
-        private static bool IsForeignKeyViolation(Exception ex) => HasSqlState(ex, PostgresErrorCodes.ForeignKeyViolation);
+        private static bool IsSlugConflict(Exception ex) =>
+            Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: { } name } && SlugConstraints.Contains(name);
 
-        private static bool HasSqlState(Exception ex, string sqlState)
+        private static bool IsUniqueViolation(Exception ex) => Postgres(ex)?.SqlState == PostgresErrorCodes.UniqueViolation;
+
+        private static bool IsForeignKeyViolation(Exception ex) => Postgres(ex)?.SqlState == PostgresErrorCodes.ForeignKeyViolation;
+
+        private static PostgresException? Postgres(Exception ex)
         {
             for (var e = ex; e != null; e = e.InnerException)
             {
-                if (e is PostgresException postgres && postgres.SqlState == sqlState) return true;
+                if (e is PostgresException postgres) return postgres;
             }
-            return false;
+            return null;
         }
 
         private static IResult SlugTaken() =>
             TypedResults.Problem("Another article already uses that slug, or used it before.", statusCode: StatusCodes.Status409Conflict);
+
+        private static IResult ArticleChanged() =>
+            TypedResults.Problem("The article changed while saving. Reload and try again.", statusCode: StatusCodes.Status409Conflict);
 
         private static IResult ImageGone() =>
             TypedResults.Problem("An image was deleted while the article was saved. Choose the images again.", statusCode: StatusCodes.Status400BadRequest);
