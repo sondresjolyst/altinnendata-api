@@ -184,7 +184,7 @@ namespace altinnendata_api.Features.Mcp
                     == JsonSerializer.Serialize(BuildSnapshot.From(current), ContentVersionService.SnapshotOptions))
                 {
                     await CleanUpAsync(id);
-                    return ToolResults.Error(NothingChanged);
+                    return ToolResults.Error(failures.Count == 0 ? NothingChanged : $"{NothingChanged} {string.Join(" ", failures)}");
                 }
 
                 var validation = await buildValidator.ValidateAsync(input, ct);

@@ -641,6 +641,20 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
+    public async Task Suggest_that_changes_nothing_lists_the_images_that_failed()
+    {
+        var (id, _, imageId) = await SeedPublishedAsync();
+        const string missing = "https://images.test/failed/missing.png";
+
+        var error = Error(await SuggestAsync(id, new { images = new object[] { new { id = imageId }, new { url = missing } } }));
+
+        Assert.StartsWith(BuildWriteTools.NothingChanged, error);
+        Assert.Contains(missing, error);
+        Assert.Contains("The image was left out.", error);
+        Assert.Empty(await SuggestionsAsync(id));
+    }
+
+    [Fact]
     public async Task List_build_suggestions_shows_a_suggestion_the_build_has_changed_since_as_outdated()
     {
         var (id, _, _) = await SeedPublishedAsync();

@@ -277,6 +277,26 @@ public class BuildServiceTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Restore_from_a_form_opened_before_a_hold_reports_the_hold()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = CreateBuildService(db);
+        var created = Ok(await service.CreateAsync(Input(title: "Første"), Admin, Ct));
+        var updated = Ok(await service.UpdateAsync(created.Id, _ => Input(title: "Andre"), null, Admin, BuildWriteRule.Any, null, Ct));
+        var order = NewOrder(created.Id);
+        db.Orders.Add(order);
+        await db.SaveChangesAsync(Ct);
+        await db.PcBuilds.Where(b => b.Id == created.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(b => b.HeldByOrderId, order.Id).SetProperty(b => b.UpdatedAt, DateTime.UtcNow.AddSeconds(5)), Ct);
+
+        var result = await CreateBuildService(postgres.NewContextOn(db)).RestoreAsync(created.Id, 1, Admin, Ct, updated.UpdatedAt);
+
+        Assert.Equal(BuildService.HeldMessage, result.Error);
+        Assert.Null(result.Conflict);
+        Assert.Equal("Andre", (await ReloadAsync(db, created.Id)).Translations.Single().Title);
+    }
+
+    [Fact]
     public async Task Restore_and_delete_from_mcp_are_refused()
     {
         await using var db = await postgres.NewContextAsync();

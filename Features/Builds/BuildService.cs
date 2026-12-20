@@ -262,10 +262,11 @@ namespace altinnendata_api.Features.Builds
                     .FirstOrDefaultAsync(b => b.Id == id, ct);
                 if (build == null) return ServiceResult<BuildAdminDto>.Missing();
 
+                // First, so a form opened before a checkout held the build is told about the hold.
+                if (rule == BuildWriteRule.NotHeld && build.HeldByOrderId != null) return ServiceResult<BuildAdminDto>.Failed(HeldMessage);
                 // A form opened before a checkout held the build would otherwise clear the hold and allow a second sale.
                 if (expectedUpdatedAt is { } expected && !SameMillisecond(expected, build.UpdatedAt)) return BuildChanged();
                 if (rule == BuildWriteRule.DraftOnly && !await IsMcpDraftAsync(db, build, ct)) return ServiceResult<BuildAdminDto>.Refused();
-                if (rule == BuildWriteRule.NotHeld && build.HeldByOrderId != null) return ServiceResult<BuildAdminDto>.Failed(HeldMessage);
 
                 var input = inputFor(build);
                 if (restoring != null && await MissingImagesAsync(input.ImageIds, ct) is { Count: > 0 } missing)
