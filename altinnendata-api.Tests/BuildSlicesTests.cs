@@ -138,6 +138,24 @@ public class BuildSlicesTests : TestBase
         Assert.Equal(["en", "no"], en.Value.AvailableLocales);
     }
 
+    [Theory]
+    [InlineData("Available", true)]
+    [InlineData("reserved", true)]
+    [InlineData("SOLD", true)]
+    [InlineData("2", false)]
+    [InlineData("0,2", false)]
+    [InlineData(" sold ", false)]
+    [InlineData("", false)]
+    public void Validator_AcceptsOnlyAvailabilityNames(string availability, bool valid)
+    {
+        var dto = Draft();
+        dto.Availability = availability;
+
+        var result = new CreateBuildValidator().Validate(dto);
+
+        Assert.Equal(valid, !result.Errors.Any(e => e.PropertyName == nameof(CreateBuildDto.Availability)));
+    }
+
     [Fact]
     public async Task GetBySlug_UnknownLocale_FallsBackToDefault()
     {

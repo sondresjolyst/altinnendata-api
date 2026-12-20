@@ -35,7 +35,7 @@ namespace altinnendata_api.Features.Mcp
         public const string NotDraftMessage =
             "This computer is published or has been ordered. Use suggest_build_change, and the owner approves it in admin.";
 
-        public const string SoldOnCreate = "A new draft cannot be sold. Leave availability and soldOn out.";
+        public const string NotAvailableOnCreate = "A new draft is always available and unsold. Leave availability and soldOn out.";
 
         public const string UpdatedAtMissing =
             "Give the updatedAt you read with get_build, so a change made since is not overwritten.";
@@ -47,7 +47,7 @@ namespace altinnendata_api.Features.Mcp
         private readonly List<string> _imported = [];
 
         [McpServerTool(Name = "create_build_draft", Title = "Create a computer draft", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-        [Description("Creates a new computer listing as an unpublished draft. It is never published by this tool: the site owner reviews it, adds photos and publishes it in admin. Read two or three published computers with get_build first and match their style. A Norwegian translation is required. A new draft cannot be sold, so leave availability Sold and soldOn out. Returns the id, the slug, updatedAt for the next update_build_draft, the admin link and any images that could not be added (they are left out).")]
+        [Description("Creates a new computer listing as an unpublished draft. It is never published by this tool: the site owner reviews it, adds photos and publishes it in admin. Read two or three published computers with get_build first and match their style. A Norwegian translation is required. A new draft is always available and unsold, so leave availability and soldOn out. Returns the id, the slug, updatedAt for the next update_build_draft, the admin link and any images that could not be added (they are left out).")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> CreateBuildDraft(
             RequestContext<CallToolRequestParams> request,
@@ -55,9 +55,10 @@ namespace altinnendata_api.Features.Mcp
             CancellationToken ct = default)
         {
             if (await CheckInputAsync(build, ct) is { } refused) return refused;
-            // A sold build is not a draft, so the assistant could never edit it again.
-            if (build.SoldOn != null || string.Equals(build.Availability?.Trim(), nameof(BuildAvailability.Sold), StringComparison.OrdinalIgnoreCase))
-                return ToolResults.Error(SoldOnCreate);
+            // A sold build is not a draft, so the assistant could never edit it again. Only the name counts, never a number.
+            if (build.SoldOn != null
+                || (build.Availability != null && !string.Equals(build.Availability, nameof(BuildAvailability.Available), StringComparison.OrdinalIgnoreCase)))
+                return ToolResults.Error(NotAvailableOnCreate);
 
             var source = await caller.SourceAsync(request.User, ct);
             var failures = new List<string>();

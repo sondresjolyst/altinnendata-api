@@ -20,6 +20,8 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     private const string NotDraft =
         "This computer is published or has been ordered. Use suggest_build_change, and the owner approves it in admin.";
 
+    private const string NotAvailable = "A new draft is always available and unsold. Leave availability and soldOn out.";
+
     private static string Text(CallToolResult result) =>
         string.Join("\n", result.Content.OfType<TextContentBlock>().Select(t => t.Text));
 
@@ -399,8 +401,36 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
             ["build"] = Input(new { availability = "sold", translations = new[] { new { locale = "no", title = "Solgt" } } }),
         }));
 
-        Assert.Equal("A new draft cannot be sold. Leave availability and soldOn out.", error);
+        Assert.Equal(NotAvailable, error);
         Assert.Equal(before, await BuildCountAsync());
+    }
+
+    [Theory]
+    [InlineData("2")]
+    [InlineData("0,2")]
+    [InlineData("Reserved")]
+    public async Task Create_refuses_any_availability_but_available(string availability)
+    {
+        var before = await BuildCountAsync();
+
+        var error = Error(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new { availability, translations = new[] { new { locale = "no", title = "Ikke ledig" } } }),
+        }));
+
+        Assert.Equal(NotAvailable, error);
+        Assert.Equal(before, await BuildCountAsync());
+    }
+
+    [Fact]
+    public async Task Create_accepts_available_by_name()
+    {
+        var result = Json(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new { availability = "available", translations = new[] { new { locale = "no", title = "Ledig" } } }),
+        }));
+
+        Assert.Equal(BuildAvailability.Available, (await BuildAsync(result.GetProperty("id").GetInt32())).Availability);
     }
 
     [Fact]
@@ -413,7 +443,7 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
             ["build"] = Input(new { soldOn = "2026-01-02", translations = new[] { new { locale = "no", title = "Solgt" } } }),
         }));
 
-        Assert.Equal("A new draft cannot be sold. Leave availability and soldOn out.", error);
+        Assert.Equal(NotAvailable, error);
         Assert.Equal(before, await BuildCountAsync());
     }
 
