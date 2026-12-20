@@ -161,4 +161,30 @@ public class BuildToolInputTests
         Assert.True(new BuildToolInputValidator().Validate(good).IsValid);
         Assert.True(new BuildToolInputValidator().Validate(new BuildToolInput()).IsValid);
     }
+
+    [Fact]
+    public void Clear_sets_named_fields_to_null_and_keeps_the_rest()
+    {
+        var dto = new BuildToolInput { Clear = ["finnUrl", "priceNok"] }.MergeOnto(Current(), []);
+
+        Assert.Null(dto.FinnUrl);
+        Assert.Null(dto.PriceNok);
+        Assert.Equal("gaming", dto.Category);
+        Assert.Equal(3, dto.BuildClassId);
+        Assert.Equal(new DateOnly(2026, 5, 6), dto.SoldOn);
+        Assert.Single(dto.Components);
+    }
+
+    [Fact]
+    public void Validator_refuses_unknown_clear_name_and_value_plus_clear()
+    {
+        var v = new BuildToolInputValidator();
+        Assert.False(v.Validate(new BuildToolInput { Clear = ["published"] }).IsValid);
+
+        var both = v.Validate(new BuildToolInput { PriceNok = 5, Clear = ["priceNok"] });
+        Assert.False(both.IsValid);
+        Assert.Contains(both.Errors, e => e.ErrorMessage == "Give a value or clear the field, not both.");
+
+        Assert.True(v.Validate(new BuildToolInput { Clear = ["finnUrl"] }).IsValid);
+    }
 }

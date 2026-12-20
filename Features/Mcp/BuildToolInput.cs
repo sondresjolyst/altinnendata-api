@@ -28,6 +28,22 @@ namespace altinnendata_api.Features.Mcp
         public List<BuildComponentInput>? Components { get; set; }
         public List<BuildImageRef>? Images { get; set; }
 
+        /// <summary>Names of optional fields to set to null: category, buildClassId, priceNok, builtOn, soldOn, finnUrl.</summary>
+        public List<string>? Clear { get; set; }
+
+        public static readonly IReadOnlyList<string> ClearableFields = ["category", "buildClassId", "priceNok", "builtOn", "soldOn", "finnUrl"];
+
+        internal bool HasValueFor(string field) => field switch
+        {
+            "category" => Category is not null,
+            "buildClassId" => BuildClassId is not null,
+            "priceNok" => PriceNok is not null,
+            "builtOn" => BuiltOn is not null,
+            "soldOn" => SoldOn is not null,
+            "finnUrl" => FinnUrl is not null,
+            _ => false
+        };
+
         /// <summary>
         /// The current build with this input laid over it. <paramref name="resolvedImageIds"/> is the final ordered image
         /// id list when <see cref="Images"/> was given and is ignored otherwise. The result is not validated.
@@ -50,6 +66,19 @@ namespace altinnendata_api.Features.Mcp
             if (Components is not null) dto.Components = [.. Components];
             if (Images is not null) dto.ImageIds = [.. resolvedImageIds];
 
+            foreach (var field in Clear ?? [])
+            {
+                switch (field)
+                {
+                    case "category": dto.Category = null; break;
+                    case "buildClassId": dto.BuildClassId = null; break;
+                    case "priceNok": dto.PriceNok = null; break;
+                    case "builtOn": dto.BuiltOn = null; break;
+                    case "soldOn": dto.SoldOn = null; break;
+                    case "finnUrl": dto.FinnUrl = null; break;
+                }
+            }
+
             return dto;
         }
     }
@@ -62,6 +91,15 @@ namespace altinnendata_api.Features.Mcp
                 .Must(i => i.IsValid)
                 .WithMessage("An image needs exactly one of id or url.")
                 .When(x => x.Images is not null);
+
+            RuleForEach(x => x.Clear)
+                .Must(f => BuildToolInput.ClearableFields.Contains(f))
+                .WithMessage("Unknown field to clear.")
+                .When(x => x.Clear is not null);
+
+            RuleFor(x => x)
+                .Must(x => !(x.Clear ?? []).Any(x.HasValueFor))
+                .WithMessage("Give a value or clear the field, not both.");
         }
     }
 }
