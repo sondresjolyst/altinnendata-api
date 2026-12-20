@@ -47,7 +47,7 @@ namespace altinnendata_api.Features.Builds
 
         public async Task<ServiceResult<BuildAdminDto>> CreateAsync(CreateBuildDto input, ChangeSource source, CancellationToken ct)
         {
-            ForSource(input, source);
+            input = ForSource(input, source);
             if (await ValidateAsync(input, ct) is { } invalid) return invalid;
             if (await UnknownReferenceAsync(input, ct) is { } unknown) return ServiceResult<BuildAdminDto>.Failed(unknown);
 
@@ -180,6 +180,7 @@ namespace altinnendata_api.Features.Builds
                 catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
                 {
                     // A checkout held the build or another request changed it after it was read.
+                    db.ChangeTracker.Clear();
                     return ServiceResult<bool>.Conflicted(BuildChangedMessage);
                 }
 
@@ -276,11 +277,14 @@ namespace altinnendata_api.Features.Builds
                 }
                 catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
                 {
-                    // Another save changed the build after this context first read it.
+                    // Another save changed the build after this context first read it. The refused changes are
+                    // dropped, so a later save on the same context does not send them again.
+                    db.ChangeTracker.Clear();
                     return BuildChanged();
                 }
                 catch (DbUpdateException ex) when (IsForeignKeyViolation(ex))
                 {
+                    db.ChangeTracker.Clear();
                     return ReferenceGone();
                 }
 
@@ -335,12 +339,23 @@ namespace altinnendata_api.Features.Builds
             ApplyImages(build, input);
         }
 
-        /// <summary>An MCP write never publishes, whatever the input says.</summary>
-        private static CreateBuildDto ForSource(CreateBuildDto input, ChangeSource source)
-        {
-            if (source.Kind == ChangeSource.McpKind) input.Published = false;
-            return input;
-        }
+        /// <summary>An MCP write never publishes, whatever the input says. The caller's input is left as it is.</summary>
+        private static CreateBuildDto ForSource(CreateBuildDto input, ChangeSource source) =>
+            source.Kind != ChangeSource.McpKind ? input : new CreateBuildDto
+            {
+                Category = input.Category,
+                Availability = input.Availability,
+                BuildClassId = input.BuildClassId,
+                PriceNok = input.PriceNok,
+                BuiltOn = input.BuiltOn,
+                SoldOn = input.SoldOn,
+                FinnUrl = input.FinnUrl,
+                Published = false,
+                SortOrder = input.SortOrder,
+                Translations = input.Translations,
+                Components = input.Components,
+                ImageIds = input.ImageIds
+            };
 
         private async Task<ServiceResult<BuildAdminDto>?> ValidateAsync(CreateBuildDto input, CancellationToken ct)
         {

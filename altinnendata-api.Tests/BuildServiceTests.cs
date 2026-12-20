@@ -148,6 +148,47 @@ public class BuildServiceTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task A_save_refused_as_changed_leaves_nothing_for_a_later_save_on_the_same_context()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateBuildService(db).CreateAsync(Input(title: "Original"), Admin, Ct));
+        // This context reads the build, then another request changes it.
+        await using var request = postgres.NewContextOn(db);
+        await request.PcBuilds.SingleAsync(b => b.Id == created.Id, Ct);
+        await using (var other = postgres.NewContextOn(db))
+            await other.PcBuilds.Where(b => b.Id == created.Id).ExecuteUpdateAsync(s => s.SetProperty(b => b.PriceNok, 1), Ct);
+
+        var result = await CreateBuildService(request).UpdateAsync(created.Id, _ => Input(title: "Stale"), null, Admin, BuildWriteRule.Any, null, Ct);
+
+        Assert.Equal("The build was changed by someone else. Reload the page and try again.", result.Conflict);
+        Assert.Equal(0, await request.SaveChangesAsync(Ct));
+        var build = await ReloadAsync(db, created.Id);
+        Assert.Equal(("Original", 1), (build.Translations.Single().Title, build.PriceNok));
+        Assert.Single(await VersionsOf(db, created.Id));
+    }
+
+    [Fact]
+    public async Task A_dropped_image_is_deleted_once_the_last_version_using_it_is_pruned()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var kept = await NewImageAsync(db);
+        var dropped = await NewImageAsync(db);
+        var service = CreateBuildService(db);
+        var created = Ok(await service.CreateAsync(Input(imageIds: [kept, dropped]), Admin, Ct));
+
+        // Versions 1 and 2 hold the dropped image. After 52 saves the newest 50 are versions 3 to 52.
+        for (var i = 1; i <= 50; i++)
+            Ok(await service.UpdateAsync(created.Id, _ => Input(title: $"Tittel {i}", imageIds: kept), null, Admin, BuildWriteRule.Any, null, Ct));
+        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == dropped, Ct));
+
+        Ok(await service.UpdateAsync(created.Id, _ => Input(title: "Siste", imageIds: kept), null, Admin, BuildWriteRule.Any, null, Ct));
+
+        await using var read = postgres.NewContextOn(db);
+        Assert.False(await read.ContentImages.AnyAsync(i => i.Id == dropped, Ct));
+        Assert.True(await read.ContentImages.AnyAsync(i => i.Id == kept, Ct));
+    }
+
+    [Fact]
     public async Task The_validator_runs_in_the_service()
     {
         await using var db = await postgres.NewContextAsync();
@@ -273,9 +314,12 @@ public class BuildServiceTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
 
-        var created = Ok(await CreateBuildService(db).CreateAsync(Input(published: true, conditionId: await NewConditionAsync(db)), Claude, Ct));
+        var input = Input(published: true, conditionId: await NewConditionAsync(db));
+
+        var created = Ok(await CreateBuildService(db).CreateAsync(input, Claude, Ct));
 
         Assert.False(created.Published);
+        Assert.True(input.Published);
         var version = Assert.Single(await VersionsOf(db, created.Id));
         Assert.Equal((ContentSources.Mcp, "Claude"), (version.Source, version.ClientName));
     }
