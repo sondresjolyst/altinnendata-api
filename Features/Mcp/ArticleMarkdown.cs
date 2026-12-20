@@ -10,7 +10,7 @@ namespace altinnendata_api.Features.Mcp
     public abstract record MarkdownBlock;
 
     /// <summary>A text block. <c>Body</c> is the original markdown. <c>Heading</c> is the plain text of a leading <c>##</c> heading.</summary>
-    public sealed record TextBlock(string? Heading, string Body) : MarkdownBlock;
+    public sealed record TextBlock(string? Heading, string Body, IReadOnlyList<string>? StrippedImages = null) : MarkdownBlock;
 
     /// <summary>An image that stood alone in its paragraph.</summary>
     public sealed record ImageBlock(string Url, string Alt) : MarkdownBlock;
@@ -26,6 +26,8 @@ namespace altinnendata_api.Features.Mcp
     /// Level 2 headings split, both <c>##</c> and setext (underlined with dashes). An empty heading gives a null Heading.
     /// A paragraph becomes an image block only when it is a single inline <c>![alt](url)</c>.
     /// Reference-style images and paragraphs with several image lines stay text. Image titles are dropped.
+    /// When <c>keepImage</c> is given, an image inside text (inline, reference style or one of several on a line) is cut
+    /// out of the body unless <c>keepImage</c> accepts its address. The cut addresses are in <see cref="TextBlock.StrippedImages"/>.
     /// Heading text keeps literals, code and autolink addresses, and drops inline HTML tags.
     /// Text bodies are slices of the input from one split point to the next, trimmed at the end.
     /// Two top-level comment lines are split points and are left out of the text: <see cref="BlockSeparator"/>, which
@@ -46,7 +48,7 @@ namespace altinnendata_api.Features.Mcp
         [GeneratedRegex(@"^<!-- hidden block (\d{1,4}) -->$")]
         private static partial Regex HiddenPattern();
 
-        public static MarkdownSplit Split(string markdown)
+        public static MarkdownSplit Split(string markdown, Func<string, bool>? keepImage = null)
         {
             markdown ??= "";
             var document = Markdig.Markdown.Parse(markdown, Pipeline);
@@ -55,17 +57,35 @@ namespace altinnendata_api.Features.Mcp
             string? heading = null;
             var hasHeading = false;
             var bodyStart = -1;
+            var cuts = new List<(int Start, int End, string Url)>();
 
             void Flush(int end)
             {
                 if (hasHeading || bodyStart >= 0)
                 {
-                    var body = bodyStart >= 0 && end > bodyStart ? markdown[bodyStart..end].TrimEnd() : "";
-                    blocks.Add(new TextBlock(heading, body));
+                    var body = new StringBuilder();
+                    var at = bodyStart;
+                    foreach (var cut in cuts.OrderBy(c => c.Start))
+                    {
+                        if (bodyStart < 0 || cut.Start < at || cut.End >= end) continue;
+                        body.Append(markdown, at, cut.Start - at);
+                        at = cut.End + 1;
+                    }
+                    if (bodyStart >= 0 && end > at) body.Append(markdown, at, end - at);
+                    var text = body.ToString().TrimEnd();
+                    if (cuts.Count > 0 && !hasHeading && text.Length == 0)
+                    {
+                        // Only images were in the text, so there is no block left.
+                    }
+                    else
+                    {
+                        blocks.Add(new TextBlock(heading, text, cuts.Count > 0 ? cuts.Select(c => c.Url).ToList() : null));
+                    }
                 }
                 heading = null;
                 hasHeading = false;
                 bodyStart = -1;
+                cuts.Clear();
             }
 
             foreach (var block in InSourceOrder(document))
@@ -95,11 +115,26 @@ namespace altinnendata_api.Features.Mcp
                 else
                 {
                     if (bodyStart < 0) bodyStart = block.Span.Start;
+                    if (keepImage != null)
+                    {
+                        foreach (var link in ImagesIn(block).Where(l => l.IsImage && !keepImage(l.Url ?? "")))
+                            cuts.Add((link.Span.Start, link.Span.End, link.Url ?? ""));
+                    }
                 }
             }
             Flush(markdown.Length);
 
             return new MarkdownSplit(blocks);
+        }
+
+        /// <summary>Every image inside the block, however deep: in lists, quotes and inline containers.</summary>
+        private static IEnumerable<LinkInline> ImagesIn(Block block)
+        {
+            if (block is ContainerBlock container)
+                return container.SelectMany(ImagesIn);
+            if (block is LeafBlock { Inline: { } inline })
+                return inline.Descendants<LinkInline>().Where(l => l.IsImage);
+            return [];
         }
 
         /// <summary>The trimmed source of an HTML block.</summary>

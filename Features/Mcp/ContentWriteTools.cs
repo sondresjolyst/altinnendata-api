@@ -46,7 +46,7 @@ namespace altinnendata_api.Features.Mcp
             " Hidden blocks are shown as \"<!-- hidden block N -->\" lines. Keep them where they are. You cannot see or change hidden blocks. The owner edits them in admin. Lines \"<!-- block -->\" separate blocks.";
 
         [McpServerTool(Name = "create_article_draft", Title = "Create an article draft", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-        [Description("Creates a new article as an unpublished draft. Drafts are never published by this tool: the site owner reviews and publishes them in admin. Returns the id, the slug, the admin link and any images that could not be added (their lines are kept as text).")]
+        [Description("Creates a new article as an unpublished draft. Drafts are never published by this tool: the site owner reviews and publishes them in admin. Returns the id, the slug, the admin link and any images that could not be added (their lines are left out).")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> CreateArticleDraft(
             RequestContext<CallToolRequestParams> request,
@@ -216,7 +216,9 @@ namespace altinnendata_api.Features.Mcp
             await versions.CleanUpImagesAsync(ContentEntityTypes.Article, articleId, state.Imported);
         }
 
-        private static IReadOnlyList<MarkdownBlock> Blocks(string? markdown) => ArticleMarkdown.Split(markdown ?? "").Blocks;
+        /// <summary>The blocks of the markdown. Only an image this site serves may stay inside text, so an article never shows an outside or non-https image.</summary>
+        private IReadOnlyList<MarkdownBlock> Blocks(string? markdown) =>
+            ArticleMarkdown.Split(markdown ?? "", url => OwnImageId(url.Trim()) != null).Blocks;
 
         /// <summary>The parsed tool arguments of an article write.</summary>
         private sealed record Draft(
@@ -283,16 +285,18 @@ namespace altinnendata_api.Features.Mcp
         /// <summary>Downloads or finds every image of the call once, and records each image that cannot be added.</summary>
         private async Task ResolveImagesAsync(Draft draft, string? coverUrl, ImageState state, string coverKept, CancellationToken ct)
         {
+            foreach (var url in draft.No.Concat(draft.En ?? []).OfType<TextBlock>().SelectMany(t => t.StrippedImages ?? []))
+                state.Failures.Add($"{url}: an image inside a text is not supported. Put it on a line of its own as ![description](url). The image was left out.");
+
             foreach (var image in draft.No.Concat(draft.En ?? []).OfType<ImageBlock>())
             {
                 if (string.IsNullOrWhiteSpace(image.Alt))
                 {
-                    var outcome = OwnImageId(image.Url.Trim()) != null ? "The line was left out." : "The line is kept as text.";
-                    state.Failures.Add($"{image.Url}: missing alt text. Write it as ![description](url). {outcome}");
+                    state.Failures.Add($"{image.Url}: missing alt text. Write it as ![description](url). The line was left out.");
                     continue;
                 }
                 var (id, error) = await state.ResolveAsync(this, image.Url, ct);
-                if (id == null) state.Failures.Add($"{image.Url}: {error} The line is kept as text.");
+                if (id == null) state.Failures.Add($"{image.Url}: {error} The line was left out.");
             }
 
             if (!string.IsNullOrWhiteSpace(coverUrl))
@@ -367,7 +371,7 @@ namespace altinnendata_api.Features.Mcp
         /// back unchanged at its place, and a hidden block without a placeholder is added unchanged at the end, so the
         /// assistant can neither change, remove nor show one. A visible image already in <paramref name="existing"/>
         /// keeps its caption, text and layout. An image found only among the hidden blocks stays hidden. An image that
-        /// could not be added stays as text, except a site image without alt text, which is left out.
+        /// could not be added is left out, so it never shows as text.
         /// </summary>
         private MergedSections Sections(IReadOnlyList<MarkdownBlock> markdown, ImageState state, JsonElement? existing)
         {
@@ -429,9 +433,7 @@ namespace altinnendata_api.Features.Mcp
                         var imageId = string.IsNullOrWhiteSpace(image.Alt) ? null : state.IdOf(image.Url);
                         if (imageId == null)
                         {
-                            // A site image needs its alt text. Kept as text it would show its address on the page.
-                            if (OwnImageId(image.Url.Trim()) != null && string.IsNullOrWhiteSpace(image.Alt)) break;
-                            Text(null, $"![{image.Alt}]({image.Url})", join: true);
+                            // Kept as text the line would show an outside or broken image on the site.
                             afterFailedImage = true;
                             break;
                         }
