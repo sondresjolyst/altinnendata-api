@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.22.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.21.0...v1.22.0) (2026-12-20)
+
+
+### Features
+
+* **mcp:** update AppKit.Mcp to 0.2.0 for Claude Code sign-in and describe the content tools ([#221](https://github.com/sondresjolyst/altinnendata-api/issues/221)) ([552aa2b](https://github.com/sondresjolyst/altinnendata-api/commit/552aa2bfa9b53cbf33f227e813baa96dee9b307e))
+
+
+### Bug Fixes
+
+* **mcp:** leave failed image lines out of article text ([#223](https://github.com/sondresjolyst/altinnendata-api/issues/223)) ([6c9ec64](https://github.com/sondresjolyst/altinnendata-api/commit/6c9ec6435f425610be9e10b61e1a41c40b797ec2))
+* **mcp:** update AppKit.Mcp to 0.2.1 so the app's bearer scheme skips the MCP endpoint ([#224](https://github.com/sondresjolyst/altinnendata-api/issues/224)) ([b7c35fd](https://github.com/sondresjolyst/altinnendata-api/commit/b7c35fd333920a5a5233eaedddd15a8e72b5619d))
+
 ## [1.21.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.20.0...v1.21.0) (2026-12-20)
 
 
