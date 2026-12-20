@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using altinnendata_api.Models;
 using Xunit;
 
@@ -163,6 +164,49 @@ public class McpWiringTests : IClassFixture<BadRequestsTests.ApiFactory>
             Assert.Equal("https://localhost/mcp", json.RootElement.GetProperty("resource").GetString());
             Assert.Equal(["https://localhost/"], json.RootElement.GetProperty("authorization_servers").EnumerateArray().Select(e => e.GetString()));
         }
+    }
+
+    [Fact]
+    public void Production_WithoutTheIssuerAndResourceUrl_FailsToStart()
+    {
+        // The issuer and resource URL come only from deploy config, so a production start without them must stop.
+        using var factory = ProductionFactory(withMcpUrls: false);
+
+        var error = Assert.Throws<OptionsValidationException>(() => factory.Services);
+
+        Assert.Contains("Issuer is required.", error.Failures);
+        Assert.Contains(error.Failures, f => f.StartsWith("ResourceUrl ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Production_WithTheIssuerAndResourceUrl_Starts()
+    {
+        using var factory = ProductionFactory(withMcpUrls: true);
+
+        Assert.NotNull(factory.Services);
+    }
+
+    private WebApplicationFactory<Program> ProductionFactory(bool withMcpUrls) => _factory.WithWebHostBuilder(b =>
+    {
+        b.UseEnvironment("Production");
+        // UseSetting, because Program reads some of these while it builds the host, before deferred configuration applies.
+        b.UseSetting("Mcp:SigningCertificate", TestCertificate());
+        b.UseSetting("Mcp:EncryptionCertificate", TestCertificate());
+        b.UseSetting("DataProtection:Certificate", TestCertificate());
+        if (withMcpUrls)
+        {
+            b.UseSetting("Mcp:Issuer", "https://api.example.com/");
+            b.UseSetting("Mcp:ResourceUrl", "https://api.example.com/mcp");
+        }
+    });
+
+    private static string TestCertificate()
+    {
+        using var key = System.Security.Cryptography.RSA.Create(2048);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=test", key, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+        return Convert.ToBase64String(certificate.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx));
     }
 
     private static HttpRequestMessage Request(string method, string path) => new(new HttpMethod(method), path)
