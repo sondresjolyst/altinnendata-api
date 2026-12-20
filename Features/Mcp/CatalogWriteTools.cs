@@ -24,7 +24,7 @@ namespace altinnendata_api.Features.Mcp
         public const string UnknownManufacturer = "Unknown manufacturer. Use a manufacturer id from list_catalog or add it with add_manufacturer.";
 
         [McpServerTool(Name = "add_manufacturer", Title = "Add a manufacturer", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-        [Description("Adds a manufacturer to the parts catalog, for example Intel or Corsair. A manufacturer with the same name, in any case, is not created again: its id is returned with existing true. It never edits or removes a manufacturer and a computer that uses it is never published by this tool. Returns { id, name, existing }.")]
+        [Description("Adds a manufacturer to the parts catalog, for example Intel or Corsair. A manufacturer with the same name, in any case, is not created again. Its id is returned with existing true. It only adds. It never edits or removes a manufacturer. Returns { id, name, existing }.")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> AddManufacturer(
             [Description("The manufacturer name, at most 80 characters.")] string name,
@@ -39,7 +39,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "add_catalog_part", Title = "Add a part to the catalog", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-        [Description("Adds a part to the parts catalog. Call list_catalog first and only add a part that is missing. A part with the same category, manufacturer and name, in any case, is not created again: its id is returned with existing true. Use the returned id as componentPartId in a computer. It never edits or removes a part, and a computer that uses it is never published by this tool. Returns { id, existing }.")]
+        [Description("Adds a part to the parts catalog. Call list_catalog first and only add a part that is missing. A part with the same category, manufacturer and name, in any case, is not created again. Its id is returned with existing true. Use the id as componentPartId in a computer. It only adds. It never edits or removes a part. Returns { id, existing }.")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> AddCatalogPart(
             [Description("The category id from list_catalog.")] int categoryId,

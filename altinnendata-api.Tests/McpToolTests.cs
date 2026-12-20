@@ -236,6 +236,8 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     private static readonly string[] WriteTools =
         ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change", "add_manufacturer", "add_catalog_part"];
 
+    private static readonly string[] CatalogTools = ["add_manufacturer", "add_catalog_part"];
+
     private static string Text(CallToolResult result) =>
         string.Join("\n", result.Content.OfType<TextContentBlock>().Select(t => t.Text));
 
@@ -362,7 +364,8 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
                 Assert.False(annotations.ReadOnlyHint ?? false, tool.Name);
                 Assert.False(annotations.DestructiveHint, tool.Name);
                 Assert.False(annotations.IdempotentHint, tool.Name);
-                Assert.Contains("never published", tool.Description, StringComparison.OrdinalIgnoreCase);
+                if (!CatalogTools.Contains(tool.Name))
+                    Assert.Contains("never published", tool.Description, StringComparison.OrdinalIgnoreCase);
             }
 
             Assert.DoesNotContain("publish", tool.Name, StringComparison.OrdinalIgnoreCase);

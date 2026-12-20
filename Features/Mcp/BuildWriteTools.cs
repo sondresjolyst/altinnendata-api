@@ -55,13 +55,13 @@ namespace altinnendata_api.Features.Mcp
             "Give the updatedAt you read with get_build, so a change made since is not overwritten.";
 
         private const string InputHelp =
-            "The computer as JSON. Fields: category, availability (Available, Reserved or Sold), buildClassId, priceNok, builtOn and soldOn (yyyy-mm-dd), finnUrl, sortOrder, translations (locale \"no\" or \"en\", title, summary, description), components (componentPartId from list_catalog or a name, componentCategoryId, componentConditionId from list_conditions, details, sortOrder, translations), images (each { \"id\": existing image id } or { \"url\": public https URL to download }) and clear (names of optional fields to empty: category, buildClassId, priceNok, builtOn, soldOn, finnUrl). A list that is given replaces the whole list.";
+            "The computer as JSON. Fields: category, availability (Available, Reserved or Sold), buildClassId, priceNok, builtOn and soldOn (yyyy-mm-dd), finnUrl, sortOrder, translations (locale \"no\" or \"en\", title, summary, description), components (componentPartId from list_catalog or a name, componentCategoryId, componentConditionId from list_conditions, details, sortOrder, translations), images (each { \"id\": existing image id } or { \"url\": public https URL, at most 20 downloads per call }) and clear (fields to set empty, exact case-sensitive names: category, buildClassId, priceNok, builtOn, soldOn, finnUrl). A field left out keeps its value. A list that is given replaces the whole list.";
 
         /// <summary>The images this call downloaded and stored, removed again when the save does not happen.</summary>
         private readonly List<string> _imported = [];
 
         [McpServerTool(Name = "create_build_draft", Title = "Create a computer draft", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-        [Description("Creates a new computer listing as an unpublished draft. It is never published by this tool: the site owner reviews it, adds photos and publishes it in admin. Read two or three published computers with get_build first and match their style. A Norwegian translation is required. A new draft is always available and unsold, so leave availability and soldOn out. Returns the id, the slug, updatedAt for the next update_build_draft, the admin link and any images that could not be added (they are left out).")]
+        [Description("Creates a computer as an unpublished draft. It is never published by this tool. The owner adds his own photos and publishes it in admin. Before writing, read two or three published computers with get_build and match their title, summary and description style in Norwegian and English. Look up parts with list_catalog and conditions with list_conditions before adding new parts. A Norwegian translation is required. A new draft is always available and unsold, so leave availability and soldOn out. Returns id, slug, updatedAt, the admin link and images that could not be added.")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> CreateBuildDraft(
             RequestContext<CallToolRequestParams> request,
@@ -98,7 +98,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "update_build_draft", Title = "Update a computer draft", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-        [Description("Changes an unpublished computer draft that has never been ordered. A field left out keeps its value, and a list that is given replaces the whole list, so leave out components or images to keep them. A published or ordered computer is refused: use suggest_build_change for it. The draft is never published by this tool. Give the updatedAt from get_build or from the last save. If the computer changed since, nothing is saved: read it again and retry. Returns the id, the slug, the new updatedAt, the admin link and any images that could not be added.")]
+        [Description("Changes a computer draft. It works only on an unpublished computer that was never ordered or sold, and it is never published by this tool. A published or ordered computer is refused: use suggest_build_change. A field left out keeps its value. A list that is given replaces the whole list, so leave out components or images to keep them. Give the updatedAt from get_build or the last save. If the computer changed since, nothing is saved: read it again. Returns id, slug, the new updatedAt, the admin link and images that could not be added.")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> UpdateBuildDraft(
             RequestContext<CallToolRequestParams> request,
@@ -143,13 +143,13 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "suggest_build_change", Title = "Suggest a change to a computer", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-        [Description("Suggests a change to a computer that is published or has been ordered. The computer is never published or changed by this tool: the suggestion waits until the owner approves or rejects it in admin. Any field can be suggested, including published, availability, price and soldOn. A field left out keeps its value, and a list that is given replaces the whole list. A draft is refused: use update_build_draft for it. Give the updatedAt from get_build. If the computer changed since, nothing is stored: read it again and retry. Returns the suggestion id, its status and any images that could not be added.")]
+        [Description("Suggests a change to a computer that is published, ordered or sold. The computer is never published or changed by this tool. The owner approves or rejects the suggestion in admin. A reason is required. At most 10 suggestions wait per computer. A draft is refused: use update_build_draft. A field left out keeps its value. A list that is given replaces the whole list. Give the updatedAt from get_build. If the computer changed since, nothing is stored: read it again. Returns the suggestion id, its status and images that could not be added.")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> SuggestBuildChange(
             RequestContext<CallToolRequestParams> request,
             [Description("The computer id.")] int id,
             [Description("The changes. " + InputHelp)] BuildToolInput build,
-            [Description("Required. Why the change is needed, in a few sentences the owner reads before approving. At most 1000 characters.")] string? reason = null,
+            [Description("Required. Why the change is needed, at most 1000 characters. The owner reads it before approving.")] string? reason = null,
             [Description("The updatedAt that get_build returned, as it was given.")] DateTime? updatedAt = null,
             CancellationToken ct = default)
         {
