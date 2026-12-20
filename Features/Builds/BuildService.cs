@@ -99,17 +99,19 @@ namespace altinnendata_api.Features.Builds
         /// lock. <paramref name="inputFor"/> can run more than once and must not have side effects.
         /// When <paramref name="expectedUpdatedAt"/> is given and the build has changed since, nothing is written.
         /// An MCP write always gives it. <paramref name="summary"/> replaces the summary the history list shows.
+        /// <paramref name="claim"/> runs inside the save's transaction, after the build and its version are written and
+        /// before the commit. When it returns false the save is rolled back and the result is a conflict.
         /// </summary>
         public Task<ServiceResult<BuildAdminDto>> UpdateAsync(
             int id, Func<PcBuild, CreateBuildDto> inputFor, DateTime? expectedUpdatedAt, ChangeSource source,
-            BuildWriteRule rule, string? summary, CancellationToken ct)
+            BuildWriteRule rule, string? summary, CancellationToken ct, Func<CancellationToken, Task<bool>>? claim = null)
         {
             if (source.Kind == ChangeSource.McpKind && expectedUpdatedAt == null)
                 return Task.FromResult(ServiceResult<BuildAdminDto>.Failed(
                     "Give the updatedAt you read with get_build, so a change made since is not overwritten."));
 
             return SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), expectedUpdatedAt, source, rule,
-                summary, restoring: null, ct);
+                summary, restoring: null, claim, ct);
         }
 
         /// <summary>
@@ -132,7 +134,7 @@ namespace altinnendata_api.Features.Builds
                 input.Availability = current.Availability.ToString();
                 input.SoldOn = current.SoldOn;
                 return input;
-            }, null, source, BuildWriteRule.NotHeld, null, restoring: number, ct);
+            }, null, source, BuildWriteRule.NotHeld, null, restoring: number, claim: null, ct);
         }
 
         /// <summary>Deletes the build with its versions, then the images nothing else uses.</summary>
@@ -207,13 +209,13 @@ namespace altinnendata_api.Features.Builds
         /// </summary>
         private async Task<ServiceResult<BuildAdminDto>> SaveWithRetryAsync(
             int id, Func<PcBuild, CreateBuildDto> inputFor, DateTime? expectedUpdatedAt, ChangeSource source,
-            BuildWriteRule rule, string? summary, int? restoring, CancellationToken ct)
+            BuildWriteRule rule, string? summary, int? restoring, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    return await SaveAsync(id, inputFor, expectedUpdatedAt, source, rule, summary, restoring, ct);
+                    return await SaveAsync(id, inputFor, expectedUpdatedAt, source, rule, summary, restoring, claim, ct);
                 }
                 catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
                 {
@@ -237,7 +239,7 @@ namespace altinnendata_api.Features.Builds
         /// </summary>
         private async Task<ServiceResult<BuildAdminDto>> SaveAsync(
             int id, Func<PcBuild, CreateBuildDto> inputFor, DateTime? expectedUpdatedAt, ChangeSource source,
-            BuildWriteRule rule, string? summary, int? restoring, CancellationToken ct)
+            BuildWriteRule rule, string? summary, int? restoring, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             List<string> dropped;
             IReadOnlyList<string> pruned;
@@ -300,6 +302,12 @@ namespace altinnendata_api.Features.Builds
                 pruned = await versions.AddAsync(ContentEntityTypes.Build, build.Id, action,
                     before, before.ImageIds, source, summary ?? described, ct);
                 await db.SaveChangesAsync(ct);
+                if (claim != null && !await claim(ct))
+                {
+                    // Leaving without a commit rolls the build and its version back.
+                    db.ChangeTracker.Clear();
+                    return BuildChanged();
+                }
                 await transaction.CommitAsync(ct);
             }
 
