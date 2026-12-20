@@ -417,7 +417,7 @@ namespace altinnendata_api.Features.Mcp
                 .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
         [McpServerTool(Name = "list_catalog", Title = "List the parts catalog", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Lists the parts catalog in pages of parts, ordered by category, manufacturer and name. Each part has its category, manufacturer and details. Returns { total, offset, items, categories }, where categories lists every category with its Norwegian name.")]
+        [Description("Lists the parts catalog in pages of parts, ordered by category, manufacturer and name. Each part has its category and manufacturer with their ids, and its details. Returns { total, offset, items, categories }, where categories lists every category with its Norwegian name.")]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> ListCatalog(
             [Description(LimitHelp)] int limit = DefaultLimit,
@@ -447,7 +447,9 @@ namespace altinnendata_api.Features.Mcp
                 Items = parts.Select(p => new
                 {
                     p.Id,
+                    p.CategoryId,
                     Category = names.GetValueOrDefault(p.CategoryId),
+                    p.ManufacturerId,
                     Manufacturer = p.Manufacturer?.Name,
                     p.Name,
                     p.Details,

@@ -382,6 +382,36 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         }
     }
 
+    [Theory]
+    [InlineData("create_build_draft")]
+    [InlineData("update_build_draft")]
+    [InlineData("suggest_build_change")]
+    public async Task A_build_tool_takes_an_image_as_only_id_and_url(string name)
+    {
+        await using var client = await host.ClientAsync(host.WriteToken);
+        var tools = await client.ListToolsAsync(cancellationToken: Ct);
+        var schema = tools.Single(t => t.Name == name).ProtocolTool.InputSchema;
+
+        var build = Resolve(schema, schema.GetProperty("properties").GetProperty("build"));
+        var images = Resolve(schema, build.GetProperty("properties").GetProperty("images"));
+        var image = Resolve(schema, images.GetProperty("items"));
+
+        Assert.Equal(["id", "url"], image.GetProperty("properties").EnumerateObject().Select(p => p.Name).Order());
+    }
+
+    /// <summary>The schema a local <c>$ref</c> points at, or the schema itself.</summary>
+    private static JsonElement Resolve(JsonElement root, JsonElement schema)
+    {
+        while (schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("$ref", out var reference))
+        {
+            var target = root;
+            foreach (var part in reference.GetString()!.TrimStart('#').Split('/', StringSplitOptions.RemoveEmptyEntries))
+                target = target.GetProperty(part);
+            schema = target;
+        }
+        return schema;
+    }
+
     [Fact]
     public async Task A_read_only_token_sees_only_the_read_tools_and_cannot_call_a_write_tool()
     {
@@ -750,10 +780,11 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     [Fact]
     public async Task Build_and_catalog_tools_return_facts_and_no_order_data()
     {
-        int buildId, draftId, partId, conditionId;
+        int buildId, draftId, partId, conditionId, manufacturerId, categoryId;
         await using (var db = host.NewDb())
         {
             var category = await db.ComponentCategories.Include(c => c.Translations).OrderBy(c => c.SortOrder).FirstAsync(Ct);
+            categoryId = category.Id;
             var manufacturer = new ComponentManufacturer { Name = $"AMD-{Guid.NewGuid():N}"[..12] };
             var part = new ComponentPart { CategoryId = category.Id, Manufacturer = manufacturer, Name = "Ryzen 5 5600", Details = "6 kjerner" };
             var condition = new ComponentCondition
@@ -766,6 +797,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
             await db.SaveChangesAsync(Ct);
             partId = part.Id;
             conditionId = condition.Id;
+            manufacturerId = manufacturer.Id;
 
             var build = new PcBuild
             {
@@ -818,6 +850,8 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal("Ryzen 5 5600", catalogPart.GetProperty("name").GetString());
         Assert.Equal("6 kjerner", catalogPart.GetProperty("details").GetString());
         Assert.False(string.IsNullOrEmpty(catalogPart.GetProperty("category").GetString()));
+        Assert.Equal(manufacturerId, catalogPart.GetProperty("manufacturerId").GetInt32());
+        Assert.Equal(categoryId, catalogPart.GetProperty("categoryId").GetInt32());
         Assert.NotEmpty(catalog.GetProperty("categories").EnumerateArray());
 
         var conditions = Json(await CallAsync("list_conditions", new()));

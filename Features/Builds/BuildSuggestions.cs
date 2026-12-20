@@ -36,6 +36,8 @@ namespace altinnendata_api.Features.Builds
         NotFound,
         Decided,
         Outdated,
+        /// <summary>The build was saved at the same moment. Nothing changed and the suggestion is still pending.</summary>
+        Busy,
         Invalid,
         Failed
     }
@@ -48,15 +50,18 @@ namespace altinnendata_api.Features.Builds
 
     /// <summary>
     /// The admin side of <see cref="BuildSuggestion"/>: list, compare, approve and reject. An approval is a normal admin
-    /// save through <see cref="BuildService"/>, checked against the build's <c>UpdatedAt</c> when the suggestion was
-    /// made. The suggestion is marked approved in the same transaction as the save, and every other status change is
-    /// made only while it is still pending, so two decisions on one suggestion cannot both apply.
+    /// save through <see cref="BuildService"/> that writes only the fields the suggestion changes onto the build as it
+    /// is then, so a change to other fields since does not stop it. See <see cref="BuildSnapshotFields.Outdated"/>.
+    /// A suggestion without a base snapshot is checked against the build's <c>UpdatedAt</c> instead. The suggestion is
+    /// marked approved in the same transaction as the save, and every other status change is made only while it is
+    /// still pending, so two decisions on one suggestion cannot both apply.
     /// </summary>
     public class BuildSuggestionService(ApplicationDbContext db, BuildService builds, TimeProvider time)
     {
         private const string HeldMessage = "Datamaskinen er i en aktiv betaling.";
         private const string ChangedMessage = "Datamaskinen er endret etter at forslaget ble laget.";
         public const string DecidedMessage = "Forslaget er allerede behandlet.";
+        public const string BusyMessage = "Datamaskinen ble lagret samtidig. Prøv igjen.";
 
         public static readonly string[] Statuses =
         [
@@ -92,13 +97,14 @@ namespace altinnendata_api.Features.Builds
             var current = await BuildQueries.FindWithGraphAsync(db, b => b.Id == suggestion.PcBuildId, ct);
             if (current == null) return null;
 
-            var proposed = await ProposedAsync(current, Snapshot(suggestion), ct);
+            var proposed = await ProposedAsync(current, Proposed(suggestion, BuildSnapshot.From(current)), ct);
             return new BuildSuggestionDetailDto(ToDto(suggestion, current), proposed, BuildMapping.ToAdmin(current));
         }
 
         /// <summary>
         /// Marks the pending suggestions that can no longer be approved as outdated: those for a build an order holds,
-        /// and those for a build saved since the suggestion was made. Only the suggestions for
+        /// and those <see cref="BuildSnapshotFields.Outdated"/> rules out against the build as it is now. A suggestion
+        /// without a base snapshot is outdated by any save since it was made. Only the suggestions for
         /// <paramref name="buildId"/> are checked when it is given. A suggestion decided meanwhile is left as it is.
         /// </summary>
         public async Task MarkStaleAsync(int? buildId, CancellationToken ct)
@@ -107,14 +113,34 @@ namespace altinnendata_api.Features.Builds
             if (buildId is { } only) query = query.Where(s => s.PcBuildId == only);
             // Compared here rather than in SQL, which keeps microseconds. The pending set is small.
             var pending = await query
-                .Select(s => new { s.Id, s.BaseUpdatedAt, s.PcBuild!.UpdatedAt, Held = s.PcBuild.HeldByOrderId != null })
+                .Select(s => new
+                {
+                    s.Id, s.PcBuildId, s.BaseUpdatedAt, s.BaseSnapshot, s.Snapshot, s.PcBuild!.UpdatedAt,
+                    Held = s.PcBuild.HeldByOrderId != null
+                })
                 .ToListAsync(ct);
 
+            // Each build is read once, however many suggestions it has.
+            var current = new Dictionary<int, BuildSnapshot?>();
             foreach (var s in pending)
             {
-                var reason = s.Held ? BuildSuggestionOutdatedReason.Held
-                    : !BuildService.SameMillisecond(s.BaseUpdatedAt, s.UpdatedAt) ? BuildSuggestionOutdatedReason.Changed
-                    : null;
+                string? reason;
+                if (s.Held) reason = BuildSuggestionOutdatedReason.Held;
+                else if (s.BaseSnapshot == null)
+                    reason = BuildService.SameMillisecond(s.BaseUpdatedAt, s.UpdatedAt) ? null : BuildSuggestionOutdatedReason.Changed;
+                else
+                {
+                    if (!current.TryGetValue(s.PcBuildId, out var now))
+                    {
+                        var build = await BuildQueries.FindWithGraphAsync(db, b => b.Id == s.PcBuildId, ct);
+                        current[s.PcBuildId] = now = build == null ? null : BuildSnapshot.From(build);
+                    }
+                    // A build deleted meanwhile takes its suggestions with it.
+                    if (now == null) continue;
+                    reason = BuildSnapshotFields.Outdated(Parse(s.BaseSnapshot), Parse(s.Snapshot), now)
+                        ? BuildSuggestionOutdatedReason.Changed
+                        : null;
+                }
                 if (reason != null) await DecideAsync(s.Id, BuildSuggestionStatus.Outdated, reason, null, ct);
             }
         }
@@ -131,9 +157,29 @@ namespace altinnendata_api.Features.Builds
                 return await MarkOutdatedAsync(id, BuildSuggestionOutdatedReason.Held, userId, ct);
 
             var snapshot = Snapshot(suggestion);
-            var result = await builds.UpdateAsync(suggestion.PcBuildId, _ => snapshot.ToInput(), suggestion.BaseUpdatedAt,
-                ChangeSource.FromAdmin(admin), BuildWriteRule.NotHeld, $"Godkjent forslag fra {suggestion.ClientName}", ct,
-                claim: c => DecideAsync(id, BuildSuggestionStatus.Approved, null, userId, c));
+            var baseline = suggestion.BaseSnapshot is { } json ? Parse(json) : null;
+            ServiceResult<BuildAdminDto> result;
+            try
+            {
+                result = await builds.UpdateAsync(suggestion.PcBuildId, loaded =>
+                    {
+                        if (baseline == null) return snapshot.ToInput();
+                        // The build as the save has locked and loaded it. An outdated suggestion stops the save here,
+                        // before anything is written, and the transaction rolls back.
+                        var current = BuildSnapshot.From(loaded);
+                        if (BuildSnapshotFields.Outdated(baseline, snapshot, current)) throw new OutdatedInLockException();
+                        return BuildSnapshotFields.Apply(current, snapshot, BuildSnapshotFields.Changed(baseline, snapshot)).ToInput();
+                    },
+                    // A suggestion with a base snapshot is checked field by field above, not by the build's save time.
+                    baseline == null ? suggestion.BaseUpdatedAt : null,
+                    ChangeSource.FromAdmin(admin), BuildWriteRule.NotHeld, $"Godkjent forslag fra {suggestion.ClientName}", ct,
+                    claim: c => DecideAsync(id, BuildSuggestionStatus.Approved, null, userId, c));
+            }
+            catch (OutdatedInLockException)
+            {
+                db.ChangeTracker.Clear();
+                return await MarkOutdatedAsync(id, BuildSuggestionOutdatedReason.Changed, userId, ct);
+            }
 
             if (result.Succeeded) return await DoneAsync(id, ct);
             if (result.NotFound) return new SuggestionResult(SuggestionOutcome.NotFound);
@@ -143,7 +189,22 @@ namespace altinnendata_api.Features.Builds
             if (result.Conflict != null)
             {
                 var held = await db.PcBuilds.AnyAsync(b => b.Id == suggestion.PcBuildId && b.HeldByOrderId != null, ct);
-                return await MarkOutdatedAsync(id, held ? BuildSuggestionOutdatedReason.Held : BuildSuggestionOutdatedReason.Changed, userId, ct);
+                if (held) return await MarkOutdatedAsync(id, BuildSuggestionOutdatedReason.Held, userId, ct);
+                // A suggestion with a base snapshot is outdated only by its own fields. A save that ran at the same
+                // moment does not make it outdated, so it stays pending and the admin can try again.
+                if (baseline != null)
+                {
+                    db.ChangeTracker.Clear();
+                    var build = await BuildQueries.FindWithGraphAsync(db, b => b.Id == suggestion.PcBuildId, ct);
+                    if (build == null) return new SuggestionResult(SuggestionOutcome.NotFound);
+                    if (!BuildSnapshotFields.Outdated(baseline, snapshot, BuildSnapshot.From(build)))
+                    {
+                        if (!await db.BuildSuggestions.AnyAsync(s => s.Id == id && s.Status == BuildSuggestionStatus.Pending, ct))
+                            return await MissingOrDecidedAsync(id, ct);
+                        return new SuggestionResult(SuggestionOutcome.Busy, Message: BusyMessage);
+                    }
+                }
+                return await MarkOutdatedAsync(id, BuildSuggestionOutdatedReason.Changed, userId, ct);
             }
             if (result.ValidationErrors != null)
                 return new SuggestionResult(SuggestionOutcome.Invalid, Errors: result.ValidationErrors);
@@ -155,6 +216,9 @@ namespace altinnendata_api.Features.Builds
             if (await DecideAsync(id, BuildSuggestionStatus.Rejected, null, admin.GetUserId(), ct)) return await DoneAsync(id, ct);
             return await MissingOrDecidedAsync(id, ct);
         }
+
+        /// <summary>Stops an approval inside the save when the locked build shows the suggestion is outdated.</summary>
+        private sealed class OutdatedInLockException : Exception;
 
         private async Task<SuggestionResult> MarkOutdatedAsync(int id, string reason, string? userId, CancellationToken ct)
         {
@@ -207,8 +271,21 @@ namespace altinnendata_api.Features.Builds
             s.Id, s.PcBuildId, BuildMapping.PickTranslation(build, Locales.Default)?.Title ?? build.Slug, build.Slug,
             s.ClientName, s.Reason, s.Status, s.CreatedAt, s.BaseUpdatedAt, s.DecidedAt, s.OutdatedReason);
 
-        private static BuildSnapshot Snapshot(BuildSuggestion suggestion) =>
-            JsonSerializer.Deserialize<BuildSnapshot>(suggestion.Snapshot, ContentVersionService.SnapshotOptions)!;
+        private static BuildSnapshot Snapshot(BuildSuggestion suggestion) => Parse(suggestion.Snapshot);
+
+        private static BuildSnapshot Parse(string json) =>
+            JsonSerializer.Deserialize<BuildSnapshot>(json, ContentVersionService.SnapshotOptions)!;
+
+        /// <summary>
+        /// The build as approval would save it now: <paramref name="current"/> with the fields the suggestion changes.
+        /// A suggestion without a base snapshot replaces the whole build.
+        /// </summary>
+        private static BuildSnapshot Proposed(BuildSuggestion suggestion, BuildSnapshot current)
+        {
+            var proposed = Snapshot(suggestion);
+            if (suggestion.BaseSnapshot is not { } json) return proposed;
+            return BuildSnapshotFields.Apply(current, proposed, BuildSnapshotFields.Changed(Parse(json), proposed));
+        }
 
         /// <summary>
         /// The build as approval would save it, mapped like a saved build so the admin page can compare field by field.
@@ -313,6 +390,7 @@ namespace altinnendata_api.Features.Builds
             SuggestionOutcome.NotFound => TypedResults.NotFound(),
             SuggestionOutcome.Decided => ShopProblems.Code(StatusCodes.Status409Conflict, "suggestionDecided", result.Message!),
             SuggestionOutcome.Outdated => ShopProblems.Code(StatusCodes.Status409Conflict, "suggestionOutdated", result.Message!),
+            SuggestionOutcome.Busy => ShopProblems.Code(StatusCodes.Status409Conflict, "suggestionBusy", result.Message!),
             SuggestionOutcome.Invalid => TypedResults.ValidationProblem(result.Errors!),
             _ => TypedResults.Problem(result.Message, statusCode: StatusCodes.Status400BadRequest)
         };

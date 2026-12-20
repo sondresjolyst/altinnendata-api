@@ -14,7 +14,7 @@ namespace altinnendata_api.Tests;
 
 /// <summary>The computer write tools through <c>/mcp</c> with real access tokens.</summary>
 [Collection("postgres")]
-public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
+public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpToolHost>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -513,6 +513,10 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal(conditionId, Assert.Single(snapshot.Components).ComponentConditionId);
         Assert.Equal([imageId], snapshot.ImageIds);
         Assert.Equal([imageId], suggestion.Images.Select(i => i.ContentImageId));
+        // The build it was made against, so approval applies only the price and the publish state.
+        var baseline = JsonSerializer.Deserialize<BuildSnapshot>(suggestion.BaseSnapshot!, ContentVersionService.SnapshotOptions)!;
+        Assert.Equal((10000, true), (baseline.PriceNok, baseline.Published));
+        Assert.Equal(["priceNok", "published"], BuildSnapshotFields.Changed(baseline, snapshot));
 
         var after = await BuildAsync(id);
         Assert.Equal((10000, true, before.UpdatedAt), (after.PriceNok, after.Published, after.UpdatedAt));
@@ -520,6 +524,37 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
 
         var detail = Json(await CallAsync("get_build", new() { ["id"] = id }));
         Assert.Equal(1, detail.GetProperty("pendingSuggestions").GetInt32());
+    }
+
+    [Fact]
+    public async Task Suggest_takes_an_upper_case_locale_as_the_stored_one()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+
+        // The values already in place, under another case: nothing to suggest.
+        Assert.Equal(BuildWriteTools.NothingChanged,
+            Error(await SuggestAsync(id, new { translations = new[] { new { locale = "NO", title = "Utkast-PC", summary = "Kort" } } })));
+
+        Json(await SuggestAsync(id, new { translations = new[] { new { locale = "NO", title = "Ny tittel", summary = "Kort" } } }));
+        var suggestion = Assert.Single(await SuggestionsAsync(id));
+        await using (var db = host.NewDb())
+        {
+            var service = new BuildSuggestionService(db, CreateBuildService(db), TimeProvider.System);
+            var detail = (await service.GetAsync(suggestion.Id, Ct))!;
+            var translation = Assert.Single(detail.Proposed.Translations);
+            Assert.Equal(("no", "Ny tittel"), (translation.Locale, translation.Title));
+
+            // The owner sets the same title by hand, so the suggestion has nothing left to do.
+            var build = await db.PcBuilds.Include(b => b.Translations).SingleAsync(b => b.Id == id, Ct);
+            build.Translations.Single().Title = "Ny tittel";
+            build.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(Ct);
+            db.ChangeTracker.Clear();
+            await service.MarkStaleAsync(id, Ct);
+        }
+
+        var after = Assert.Single(await SuggestionsAsync(id));
+        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Changed), (after.Status, after.OutdatedReason));
     }
 
     [Fact]
@@ -655,13 +690,14 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
-    public async Task List_build_suggestions_shows_a_suggestion_the_build_has_changed_since_as_outdated()
+    public async Task List_build_suggestions_shows_a_suggestion_whose_field_the_build_has_changed_since_as_outdated()
     {
         var (id, _, _) = await SeedPublishedAsync();
         Json(await SuggestAsync(id, new { priceNok = 1 }));
         await using (var db = host.NewDb())
         {
             var build = await db.PcBuilds.SingleAsync(b => b.Id == id, Ct);
+            build.PriceNok = 12000;
             build.UpdatedAt = DateTime.UtcNow.AddSeconds(5);
             await db.SaveChangesAsync(Ct);
         }
