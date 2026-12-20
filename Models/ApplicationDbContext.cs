@@ -319,6 +319,8 @@ namespace altinnendata_api.Models
                 .HasForeignKey(i => i.ContentVersionId)
                 .OnDelete(DeleteBehavior.Cascade);
 
+            // Restrict: an image a kept version holds cannot be deleted directly. It goes when pruning drops the last
+            // version that holds it, through the orphan cleanup.
             modelBuilder.Entity<ContentVersionImage>()
                 .HasOne(i => i.ContentImage)
                 .WithMany()
