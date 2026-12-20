@@ -23,6 +23,7 @@ using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.Consent;
 using SjolystInnovation.AppKit.SiteSettings;
 using SjolystInnovation.AppKit.Hosting;
+using SjolystInnovation.AppKit.Mcp;
 using SjolystInnovation.AppKit.Email;
 using SjolystInnovation.AppKit.Storage.Images;
 using SjolystInnovation.AppKit.AdminStats;
@@ -90,8 +91,15 @@ namespace altinnendata_api
             builder.Services.AddAppKitAccounts<User, ApplicationDbContext>(o => o.AdminRole = RoleNames.Admin);
             builder.Services.AddAppKitAuth<ApplicationDbContext>(builder.Configuration.GetSection("Jwt"));
             builder.Services.AddAppKitContentImages<ApplicationDbContext>(builder.Configuration.GetSection("Storage"));
+            builder.Services.AddScoped<altinnendata_api.Features.ContentVersions.ContentVersionService>();
+            builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IAccountDataEraser<User>, altinnendata_api.Features.ContentVersions.ContentVersionUserEraser>());
+            builder.Services.AddScoped<altinnendata_api.Features.Articles.ArticleService>();
+            builder.Services.AddScoped<altinnendata_api.Features.Faq.FaqService>();
             builder.Services.AddHttpClient("finn")
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            builder.Services.AddHttpClient(altinnendata_api.Features.Mcp.ImageImport.HttpClientName)
+                .ConfigurePrimaryHttpMessageHandler(altinnendata_api.Features.Mcp.ImageImport.CreateHandler);
+            builder.Services.AddScoped<altinnendata_api.Features.Mcp.ImageImport>();
             builder.Services.AddAppKitDailyStats<ApplicationDbContext, DailyStatSnapshot>(o => o.LiveSampler = AdminDashboard.SampleAsync);
 
             builder.Services.AddProblemDetails();
@@ -100,6 +108,11 @@ namespace altinnendata_api
             builder.Services.AddEndpointsApiExplorer();
 
             builder.Services.AddAppKitJwtBearer<User>(u => !u.IsDeleted);
+            builder.Services.AddAppKitMcp<User, ApplicationDbContext>(builder.Configuration.GetSection("Mcp"), isActive: u => !u.IsDeleted);
+            builder.Services.AddScoped<altinnendata_api.Features.Mcp.McpCaller>();
+            builder.Services.AddAppKitMcpServer()
+                .WithTools<altinnendata_api.Features.Mcp.ContentReadTools>()
+                .WithTools<altinnendata_api.Features.Mcp.ContentWriteTools>();
 
             builder.Services.AddAppKitHealthChecks<ApplicationDbContext>();
 
@@ -188,14 +201,18 @@ namespace altinnendata_api
 
             app.UseRouting();
             app.UseCors("AllowAllOrigins");
+            // Before authentication, because OpenIddict answers the token endpoint there and the MCP challenge ends the request there.
+            app.UseAppKitRateLimiting();
             app.UseAuthentication();
             app.UseAuthorization();
-            app.UseAppKitRateLimiting();
             app.UseAppKitBadRequests();
             app.MapControllers();
             app.MapEndpoints();
             app.MapAppKitAuth<User, ApplicationDbContext>(configure: o => o.IsActive = u => !u.IsDeleted);
             app.MapAppKitAccount<User>();
+            app.MapAppKitMcpOAuth();
+            app.MapAppKitMcp();
+            app.MapAppKitMcpConnections(configure: o => o.Policy = Policies.Admin);
             app.MapAppKitSiteSettings<ApplicationDbContext, AppSettings>(configure: o => o.Policy = Policies.Admin);
             app.MapAppKitLegalPages<ApplicationDbContext>(configure: o =>
             {

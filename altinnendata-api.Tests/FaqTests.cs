@@ -117,7 +117,7 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
     private static int StatusOf(IResult result) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode!.Value;
 
     private static async Task<FaqAdminDto> CreateAsync(ApplicationDbContext db, FaqInput input) =>
-        Assert.IsType<Created<FaqAdminDto>>(await FaqCommands.Create(input, db, Ct)).Value!;
+        Assert.IsType<Created<FaqAdminDto>>(await FaqCommands.Create(input, CreateFaqService(db), AdminUser, Ct)).Value!;
 
     private static async Task<List<FaqPublicDto>> PublicAsync(ApplicationDbContext db, string? locale) =>
         Assert.IsType<Ok<List<FaqPublicDto>>>(await FaqQueries.GetPublished(db, Ct, locale)).Value!;
@@ -238,7 +238,7 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
 
-        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await FaqCommands.Create(Item("nesten-ny"), db, Ct)));
+        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await FaqCommands.Create(Item("nesten-ny"), CreateFaqService(db), AdminUser, Ct)));
     }
 
     [Fact]
@@ -247,7 +247,7 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var created = await CreateAsync(db, Item("frakt", true, No(), En()));
 
-        var result = await FaqCommands.Update(created.Id, Item("levering", false, No("Levering?", "Med post.")), db, Ct);
+        var result = await FaqCommands.Update(created.Id, Item("levering", false, No("Levering?", "Med post.")), CreateFaqService(db), AdminUser, Ct);
 
         var updated = Assert.IsType<Ok<FaqAdminDto>>(result).Value!;
         Assert.Equal("levering", updated.Anchor);
@@ -264,7 +264,7 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var created = await CreateAsync(db, Item("frakt"));
 
-        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await FaqCommands.Update(created.Id, Item("nesten-ny"), db, Ct)));
+        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await FaqCommands.Update(created.Id, Item("nesten-ny"), CreateFaqService(db), AdminUser, Ct)));
     }
 
     [Fact]
@@ -272,8 +272,8 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
 
-        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(await FaqCommands.Update(9999, Item("frakt"), db, Ct)));
-        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(await FaqCommands.Delete(9999, db, Ct)));
+        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(await FaqCommands.Update(9999, Item("frakt"), CreateFaqService(db), AdminUser, Ct)));
+        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(await FaqCommands.Delete(9999, CreateFaqService(db), AdminUser, Ct)));
     }
 
     [Fact]
@@ -282,7 +282,7 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var created = await CreateAsync(db, Item("frakt", true, No(), En()));
 
-        Assert.IsType<NoContent>(await FaqCommands.Delete(created.Id, db, Ct));
+        Assert.IsType<NoContent>(await FaqCommands.Delete(created.Id, CreateFaqService(db), AdminUser, Ct));
 
         Assert.False(await db.FaqItems.AnyAsync(f => f.Id == created.Id, Ct));
         Assert.False(await db.FaqItemTranslations.AnyAsync(t => t.FaqItemId == created.Id, Ct));

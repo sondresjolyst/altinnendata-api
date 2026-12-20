@@ -7,6 +7,7 @@ using altinnendata_api.Models.Admin;
 using altinnendata_api.Models.Shop;
 using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.Consent;
+using SjolystInnovation.AppKit.Mcp;
 using SjolystInnovation.AppKit.Storage.Images;
 using SjolystInnovation.AppKit.Vipps;
 
@@ -27,6 +28,8 @@ namespace altinnendata_api.Models
         public DbSet<Article> Articles { get; set; }
         public DbSet<ArticleTranslation> ArticleTranslations { get; set; }
         public DbSet<ArticleImage> ArticleImages { get; set; }
+        public DbSet<ContentVersion> ContentVersions { get; set; }
+        public DbSet<ContentVersionImage> ContentVersionImages { get; set; }
         public DbSet<ArticleSlugRedirect> ArticleSlugRedirects { get; set; }
         public DbSet<FaqItem> FaqItems { get; set; }
         public DbSet<FaqItemTranslation> FaqItemTranslations { get; set; }
@@ -57,6 +60,7 @@ namespace altinnendata_api.Models
             base.OnModelCreating(modelBuilder);
             modelBuilder.AddAppKitRefreshTokens<User>();
             modelBuilder.AddAppKitContentImages();
+            modelBuilder.UseAppKitMcp();
 
             modelBuilder.Entity<DailyStatSnapshot>()
                 .HasIndex(s => s.Date)
@@ -294,6 +298,34 @@ namespace altinnendata_api.Models
                 .WithMany()
                 .HasForeignKey(i => i.ContentImageId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ContentVersion>()
+                .HasIndex(v => new { v.EntityType, v.EntityId, v.Number })
+                .IsUnique();
+
+            modelBuilder.Entity<ContentVersion>()
+                .Property(v => v.Snapshot)
+                .HasColumnType("jsonb");
+
+            modelBuilder.Entity<ContentVersion>()
+                .HasIndex(v => v.CreatedAt);
+
+            modelBuilder.Entity<ContentVersionImage>()
+                .HasKey(i => new { i.ContentVersionId, i.ContentImageId });
+
+            modelBuilder.Entity<ContentVersionImage>()
+                .HasOne(i => i.ContentVersion)
+                .WithMany(v => v.Images)
+                .HasForeignKey(i => i.ContentVersionId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            // Restrict: an image a kept version holds cannot be deleted directly. It goes when pruning drops the last
+            // version that holds it, through the orphan cleanup.
+            modelBuilder.Entity<ContentVersionImage>()
+                .HasOne(i => i.ContentImage)
+                .WithMany()
+                .HasForeignKey(i => i.ContentImageId)
+                .OnDelete(DeleteBehavior.Restrict);
 
             modelBuilder.Entity<ArticleSlugRedirect>()
                 .HasOne(r => r.Article)

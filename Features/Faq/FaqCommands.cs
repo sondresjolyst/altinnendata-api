@@ -1,99 +1,26 @@
+using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using altinnendata_api.Constants;
+using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Faq
 {
-    /// <summary>Admin create, update, delete and reorder for FAQ items.</summary>
+    /// <summary>Admin create, update, delete and reorder for FAQ items. Writes to an item go through <see cref="FaqService"/>.</summary>
     public static class FaqCommands
     {
-        private const string AnchorIndex = "IX_FaqItems_Anchor";
+        public static async Task<IResult> Create(FaqInput input, FaqService faq, ClaimsPrincipal user, CancellationToken ct) =>
+            (await faq.CreateAsync(input, ChangeSource.FromAdmin(user), ct))
+                .ToHttp(created => TypedResults.Created("/api/faq/admin", created));
 
-        public static async Task<IResult> Create(FaqInput input, ApplicationDbContext db, CancellationToken ct)
-        {
-            var anchor = input.Anchor.Trim();
-            if (await db.FaqItems.AnyAsync(f => f.Anchor == anchor, ct)) return AnchorTaken();
+        public static async Task<IResult> Update(int id, FaqInput input, FaqService faq, ClaimsPrincipal user, CancellationToken ct) =>
+            (await faq.UpdateAsync(id, input, ChangeSource.FromAdmin(user), requireUnpublished: false, ct))
+                .ToHttp(updated => TypedResults.Ok(updated));
 
-            var now = DateTime.UtcNow;
-            var item = new FaqItem
-            {
-                Anchor = anchor,
-                IsPublished = input.IsPublished,
-                SortOrder = (await db.FaqItems.MaxAsync(f => (int?)f.SortOrder, ct) ?? -1) + 1,
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-            foreach (var translation in input.Translations)
-                item.Translations.Add(NewTranslation(translation));
-            db.FaqItems.Add(item);
-
-            try
-            {
-                await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateException ex) when (IsAnchorConflict(ex))
-            {
-                // Another save took the anchor after it was checked.
-                return AnchorTaken();
-            }
-
-            return TypedResults.Created("/api/faq/admin", FaqQueries.ToAdmin(item));
-        }
-
-        public static async Task<IResult> Update(int id, FaqInput input, ApplicationDbContext db, CancellationToken ct)
-        {
-            var item = await db.FaqItems.Include(f => f.Translations).FirstOrDefaultAsync(f => f.Id == id, ct);
-            if (item == null) return TypedResults.NotFound();
-
-            var anchor = input.Anchor.Trim();
-            if (anchor != item.Anchor && await db.FaqItems.AnyAsync(f => f.Anchor == anchor && f.Id != id, ct))
-                return AnchorTaken();
-
-            item.Anchor = anchor;
-            item.IsPublished = input.IsPublished;
-            item.UpdatedAt = DateTime.UtcNow;
-            UpdateTranslations(item, input, db);
-
-            try
-            {
-                await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateException ex) when (IsAnchorConflict(ex))
-            {
-                return AnchorTaken();
-            }
-            catch (DbUpdateException ex) when (Postgres(ex)?.SqlState == PostgresErrorCodes.UniqueViolation)
-            {
-                return ItemChanged();
-            }
-            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
-            {
-                // Another save deleted or replaced a row this one read.
-                return ItemChanged();
-            }
-
-            return TypedResults.Ok((await FaqQueries.FindAdminAsync(item.Id, db, ct))!);
-        }
-
-        public static async Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct)
-        {
-            var item = await db.FaqItems.FirstOrDefaultAsync(f => f.Id == id, ct);
-            if (item == null) return TypedResults.NotFound();
-
-            db.FaqItems.Remove(item);
-            try
-            {
-                await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
-            {
-                // Another request deleted the item after it was read.
-                return TypedResults.NotFound();
-            }
-            return TypedResults.NoContent();
-        }
+        public static async Task<IResult> Delete(int id, FaqService faq, ClaimsPrincipal user, CancellationToken ct) =>
+            (await faq.DeleteAsync(id, ChangeSource.FromAdmin(user), ct))
+                .ToHttp(_ => TypedResults.NoContent());
 
         /// <summary>
         /// Sets the order of every item by its position in <see cref="FaqOrderInput.Ids"/>, which must name each
@@ -126,55 +53,6 @@ namespace altinnendata_api.Features.Faq
 
             return TypedResults.Ok(await FaqQueries.AdminListAsync(db, ct));
         }
-
-        /// <summary>Updates the translations in place by locale, so the unique locale key is never hit by a save.</summary>
-        private static void UpdateTranslations(FaqItem item, FaqInput input, ApplicationDbContext db)
-        {
-            var wanted = input.Translations.ToDictionary(t => Locales.Normalize(t.Locale));
-
-            foreach (var existing in item.Translations.Where(t => !wanted.ContainsKey(t.Locale)).ToList())
-            {
-                item.Translations.Remove(existing);
-                db.FaqItemTranslations.Remove(existing);
-            }
-
-            foreach (var (locale, translation) in wanted)
-            {
-                var existing = item.Translations.FirstOrDefault(t => t.Locale == locale);
-                if (existing == null)
-                {
-                    item.Translations.Add(NewTranslation(translation));
-                    continue;
-                }
-                existing.Question = translation.Question.Trim();
-                existing.Answer = CleanAnswer(translation.Answer);
-            }
-        }
-
-        private static FaqItemTranslation NewTranslation(FaqTranslationInput input) => new()
-        {
-            Locale = Locales.Normalize(input.Locale),
-            Question = input.Question.Trim(),
-            Answer = CleanAnswer(input.Answer)
-        };
-
-        /// <summary>Trims the answer and stores line breaks as <c>\n</c>, so a blank line is always <c>\n\n</c>.</summary>
-        private static string CleanAnswer(string answer) => answer.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
-
-        private static bool IsAnchorConflict(Exception ex) =>
-            Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: AnchorIndex };
-
-        private static PostgresException? Postgres(Exception ex)
-        {
-            for (var e = ex; e != null; e = e.InnerException)
-            {
-                if (e is PostgresException postgres) return postgres;
-            }
-            return null;
-        }
-
-        private static IResult AnchorTaken() =>
-            TypedResults.Problem("Another question already uses that anchor.", statusCode: StatusCodes.Status409Conflict);
 
         private static IResult ItemChanged() =>
             TypedResults.Problem("The FAQ changed while saving. Reload and try again.", statusCode: StatusCodes.Status409Conflict);
