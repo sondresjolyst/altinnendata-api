@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using FluentValidation;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Models;
@@ -7,6 +8,8 @@ namespace altinnendata_api.Features.Mcp
     /// <summary>An image on a build, given as an existing image id or as a URL to import. Exactly one must be set.</summary>
     public sealed record BuildImageRef(string? Id, string? Url)
     {
+        /// <summary>Kept out of JSON, so the tool input schema shows only id and url.</summary>
+        [JsonIgnore]
         public bool IsValid => string.IsNullOrWhiteSpace(Id) != string.IsNullOrWhiteSpace(Url);
     }
 
