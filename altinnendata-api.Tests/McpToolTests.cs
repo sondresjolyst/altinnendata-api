@@ -18,6 +18,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using altinnendata_api.Features.Articles;
+using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Mcp;
 using altinnendata_api.Models;
@@ -798,9 +799,8 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.False(string.IsNullOrEmpty(parts[0].GetProperty("category").GetString()));
         Assert.Equal("Eget kabinett", parts[1].GetProperty("name").GetString());
         Assert.Equal("Lang tekst.", detail.GetProperty("translations")[0].GetProperty("description").GetString());
-        var raw = (detail.GetRawText() + builds.GetRawText()).Replace("sortOrder", "", StringComparison.Ordinal);
-        Assert.DoesNotContain("held", raw, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("order", raw, StringComparison.OrdinalIgnoreCase);
+        var raw = detail.GetRawText() + builds.GetRawText();
+        Assert.DoesNotMatch(@"(?i)""(held\w*|orders?\w*)""\s*:", raw);
 
         Assert.True((await CallAsync("get_build", new() { ["id"] = 999999 })).IsError);
 
@@ -888,13 +888,74 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal(JsonValueKind.Null, firstPart.GetProperty("componentCategoryId").ValueKind);
         Assert.Equal("CPU", firstPart.GetProperty("translations")[0].GetProperty("name").GetString());
         Assert.Equal("Fast", firstPart.GetProperty("translations")[0].GetProperty("details").GetString());
-        Assert.False(string.IsNullOrEmpty(firstPart.GetProperty("name").GetString()));
+        Assert.Equal(JsonValueKind.Null, firstPart.GetProperty("name").ValueKind);
+        Assert.Equal("Ryzen 5 5600", firstPart.GetProperty("displayName").GetString());
+        Assert.Equal("6 kjerner", firstPart.GetProperty("displayDetails").GetString());
         Assert.True(categoryId > 0);
 
         var images = detail.GetProperty("images").EnumerateArray().ToList();
         Assert.Equal([imageA, imageB], images.Select(i => i.GetProperty("id").GetString()));
         Assert.EndsWith("/content-images/" + imageA, images[0].GetProperty("url").GetString());
     }
+
+    [Fact]
+    public async Task Get_build_parts_round_trip_to_the_build_snapshot_input()
+    {
+        int buildId;
+        await using (var db = host.NewDb())
+        {
+            var category = await db.ComponentCategories.OrderBy(c => c.SortOrder).FirstAsync(Ct);
+            var condition = new ComponentCondition { Key = $"brukt-{Guid.NewGuid():N}"[..20] };
+            var catalogPart = new ComponentPart { CategoryId = category.Id, Name = "Ryzen 5 5600", Details = "6 kjerner" };
+            db.ComponentParts.Add(catalogPart);
+            db.ComponentConditions.Add(condition);
+            await db.SaveChangesAsync(Ct);
+            var build = new PcBuild
+            {
+                Slug = $"bygg-{Guid.NewGuid():N}",
+                Translations = [new PcBuildTranslation { Locale = "no", Title = "Rund tur" }],
+                Components =
+                [
+                    new PcBuildComponent
+                    {
+                        ComponentPartId = catalogPart.Id, ComponentConditionId = condition.Id, SortOrder = 0,
+                        Translations = [new PcBuildComponentTranslation { Locale = "en", Name = "CPU", Details = "Fast" }],
+                    },
+                    new PcBuildComponent { Name = "Eget kabinett", Details = "Svart", ComponentCategoryId = category.Id, SortOrder = 1 },
+                ],
+            };
+            db.PcBuilds.Add(build);
+            await db.SaveChangesAsync(Ct);
+            buildId = build.Id;
+        }
+
+        List<BuildComponentInput> expected;
+        await using (var db = host.NewDb())
+        {
+            var build = await db.PcBuilds.Include(b => b.Translations).Include(b => b.Images)
+                .Include(b => b.Components).ThenInclude(c => c.Translations).SingleAsync(b => b.Id == buildId, Ct);
+            expected = BuildSnapshot.From(build).ToInput().Components;
+        }
+
+        var parts = Json(await CallAsync("get_build", new() { ["id"] = buildId })).GetProperty("parts").EnumerateArray().ToList();
+        Assert.Equal(expected.Count, parts.Count);
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var got = parts[i];
+            var want = expected[i];
+            Assert.Equal(want.ComponentPartId, GetInt32OrNull(got.GetProperty("componentPartId")));
+            Assert.Equal(want.ComponentCategoryId, GetInt32OrNull(got.GetProperty("componentCategoryId")));
+            Assert.Equal(want.ComponentConditionId, GetInt32OrNull(got.GetProperty("componentConditionId")));
+            Assert.Equal(want.Name, got.GetProperty("name").GetString());
+            Assert.Equal(want.Details, got.GetProperty("details").GetString());
+            Assert.Equal(want.SortOrder, got.GetProperty("sortOrder").GetInt32());
+            Assert.Equal(want.Translations!.Select(t => (t.Locale, t.Name, t.Details)),
+                got.GetProperty("translations").EnumerateArray()
+                    .Select(t => (t.GetProperty("locale").GetString()!, t.GetProperty("name").GetString(), t.GetProperty("details").GetString())));
+        }
+    }
+
+    private static int? GetInt32OrNull(JsonElement e) => e.ValueKind == JsonValueKind.Null ? null : e.GetInt32();
 
     [Fact]
     public async Task An_existing_image_keeps_its_caption_text_and_layout_and_its_alt_is_escaped()

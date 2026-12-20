@@ -344,11 +344,14 @@ namespace altinnendata_api.Features.Mcp
                         c.ComponentPartId,
                         c.ComponentCategoryId,
                         c.ComponentConditionId,
-                        part.Name,
+                        c.Name,
+                        c.Details,
+                        c.SortOrder,
+                        DisplayName = part.Name,
+                        DisplayDetails = part.Details,
                         Category = part.CategoryName,
                         Condition = part.Condition?.Name,
-                        part.Details,
-                        Translations = c.Translations.OrderBy(t => t.Locale == Locales.Default ? 0 : 1).ThenBy(t => t.Locale)
+                        Translations = c.Translations.OrderBy(t => t.Locale, StringComparer.Ordinal)
                             .Select(t => new { t.Locale, t.Name, t.Details }),
                     };
                 }),
