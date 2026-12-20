@@ -390,6 +390,34 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
+    public async Task Create_refuses_a_sold_availability()
+    {
+        var before = await BuildCountAsync();
+
+        var error = Error(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new { availability = "sold", translations = new[] { new { locale = "no", title = "Solgt" } } }),
+        }));
+
+        Assert.Equal("A new draft cannot be sold. Leave availability and soldOn out.", error);
+        Assert.Equal(before, await BuildCountAsync());
+    }
+
+    [Fact]
+    public async Task Create_refuses_a_sold_date()
+    {
+        var before = await BuildCountAsync();
+
+        var error = Error(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new { soldOn = "2026-01-02", translations = new[] { new { locale = "no", title = "Solgt" } } }),
+        }));
+
+        Assert.Equal("A new draft cannot be sold. Leave availability and soldOn out.", error);
+        Assert.Equal(before, await BuildCountAsync());
+    }
+
+    [Fact]
     public async Task Create_without_a_translation_returns_the_validation_message()
     {
         var error = Error(await CallAsync("create_build_draft", new() { ["build"] = Input(new { priceNok = 1 }) }));
