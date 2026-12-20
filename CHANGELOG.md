@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.21.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.20.0...v1.21.0) (2026-12-20)
+
+
+### Features
+
+* **components:** English name and details for parts and parts list lines ([#216](https://github.com/sondresjolyst/altinnendata-api/issues/216)) ([183c8d3](https://github.com/sondresjolyst/altinnendata-api/commit/183c8d303cf809c7c7a25f441fc1b8a74906f475))
+* **mcp:** connect AI assistants through MCP with content tools and version history ([#220](https://github.com/sondresjolyst/altinnendata-api/issues/220)) ([01fcf73](https://github.com/sondresjolyst/altinnendata-api/commit/01fcf738d54da650df96a3f91e155f3b9be220c1))
+
+
+### Dependencies
+
+* **docker:** update mcr.microsoft.com/dotnet/aspnet from ec42ae2 to 5cc5fe8 ([631eb71](https://github.com/sondresjolyst/altinnendata-api/commit/631eb713a97b0db5f8eb2252fce8ed62693d7efc))
+* **docker:** update mcr.microsoft.com/dotnet/sdk from 6a14ece to 2a66030 ([631eb71](https://github.com/sondresjolyst/altinnendata-api/commit/631eb713a97b0db5f8eb2252fce8ed62693d7efc))
+
 ## [1.20.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.19.0...v1.20.0) (2026-12-19)
 
 
