@@ -517,13 +517,7 @@ namespace altinnendata_api.Features.Mcp
         private Task<bool> ImageExistsAsync(string id, CancellationToken ct) => db.ContentImages.AnyAsync(i => i.Id == id, ct);
 
         /// <summary>The id of an image this site serves, as get_article links it, or null for any other URL.</summary>
-        private string? OwnImageId(string url)
-        {
-            var own = McpLinks.ImageBase(config);
-            if (!url.StartsWith(own, StringComparison.OrdinalIgnoreCase)) return null;
-            var id = Uri.UnescapeDataString(url[own.Length..].Split('?', '#')[0]);
-            return id.Length > 0 ? id : null;
-        }
+        private string? OwnImageId(string url) => McpLinks.OwnImageId(config, url);
 
         /// <summary>Downloads and stores the image. A storage or database failure is reported as a failed image, so the draft is still saved.</summary>
         private async Task<(string? Id, string? Error)> DownloadAsync(string url, string? userId, CancellationToken ct)

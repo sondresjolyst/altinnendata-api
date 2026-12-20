@@ -231,7 +231,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions"];
 
     private static readonly string[] WriteTools =
-        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item"];
+        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft"];
 
     private static string Text(CallToolResult result) =>
         string.Join("\n", result.Content.OfType<TextContentBlock>().Select(t => t.Text));

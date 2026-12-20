@@ -25,6 +25,9 @@ namespace altinnendata_api.Features.Mcp
         public static string AdminFaq(IConfiguration config, int id) =>
             $"{SiteLinks.BaseUrl(config)}/{Locales.Default}/admin/faq?edit={id}";
 
+        public static string AdminBuild(IConfiguration config, int id) =>
+            $"{SiteLinks.BaseUrl(config)}/{Locales.Default}/admin/builds?edit={id}";
+
         public static string Article(IConfiguration config, string slug) =>
             $"{SiteLinks.BaseUrl(config)}/{Locales.Default}/articles/{Uri.EscapeDataString(slug)}";
 
@@ -33,6 +36,15 @@ namespace altinnendata_api.Features.Mcp
             $"{ImageBase(config)}{Uri.EscapeDataString(imageId)}";
 
         public static string ImageBase(IConfiguration config) => $"{SiteLinks.BaseUrl(config)}/content-images/";
+
+        /// <summary>The id of an image this site serves, as the read tools link it, or null for any other URL.</summary>
+        public static string? OwnImageId(IConfiguration config, string url)
+        {
+            var own = ImageBase(config);
+            if (!url.StartsWith(own, StringComparison.OrdinalIgnoreCase)) return null;
+            var id = Uri.UnescapeDataString(url[own.Length..].Split('?', '#')[0]);
+            return id.Length > 0 ? id : null;
+        }
     }
 
     /// <summary>
@@ -359,7 +371,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         /// <summary>The time as ISO 8601 UTC to the millisecond, the precision the build save compares at.</summary>
-        private static string UtcMillis(DateTime value) =>
+        internal static string UtcMillis(DateTime value) =>
             (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value)
                 .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
 

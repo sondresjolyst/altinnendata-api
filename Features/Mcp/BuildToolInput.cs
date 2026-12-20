@@ -45,8 +45,11 @@ namespace altinnendata_api.Features.Mcp
         };
 
         /// <summary>
-        /// The current build with this input laid over it. <paramref name="resolvedImageIds"/> is the final ordered image
-        /// id list when <see cref="Images"/> was given and is ignored otherwise. The result is not validated.
+        /// The current build with this input laid over it. The result is not validated.
+        /// <paramref name="resolvedImageIds"/> is the final ordered image id list for the given <see cref="Images"/>:
+        /// one id for each reference in the same order, with the references that could not be resolved left out. It
+        /// becomes the build's image list as it is, so the caller resolves every reference before the merge. It is
+        /// ignored when <see cref="Images"/> is null.
         /// </summary>
         public CreateBuildDto MergeOnto(PcBuild current, IReadOnlyList<string> resolvedImageIds)
         {
@@ -88,14 +91,24 @@ namespace altinnendata_api.Features.Mcp
         public BuildToolInputValidator()
         {
             RuleForEach(x => x.Images)
-                .Must(i => i.IsValid)
+                .Must(i => i is not null && i.IsValid)
                 .WithMessage("An image needs exactly one of id or url.")
                 .When(x => x.Images is not null);
 
             RuleForEach(x => x.Clear)
-                .Must(f => BuildToolInput.ClearableFields.Contains(f))
+                .Must(f => f is not null && BuildToolInput.ClearableFields.Contains(f))
                 .WithMessage("Unknown field to clear.")
                 .When(x => x.Clear is not null);
+
+            RuleForEach(x => x.Translations)
+                .NotNull()
+                .WithMessage("A translation cannot be null.")
+                .When(x => x.Translations is not null);
+
+            RuleForEach(x => x.Components)
+                .NotNull()
+                .WithMessage("A part cannot be null.")
+                .When(x => x.Components is not null);
 
             RuleFor(x => x)
                 .Must(x => !(x.Clear ?? []).Any(x.HasValueFor))

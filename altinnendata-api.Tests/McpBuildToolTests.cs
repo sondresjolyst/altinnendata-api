@@ -1,0 +1,400 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using SjolystInnovation.AppKit.Storage.Images;
+using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Mcp;
+using altinnendata_api.Models;
+using altinnendata_api.Models.Shop;
+using Xunit;
+
+namespace altinnendata_api.Tests;
+
+/// <summary>The computer write tools through <c>/mcp</c> with real access tokens.</summary>
+[Collection("postgres")]
+public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private const string NotDraft =
+        "This computer is published or has been ordered. Use suggest_build_change, and the owner approves it in admin.";
+
+    private static string Text(CallToolResult result) =>
+        string.Join("\n", result.Content.OfType<TextContentBlock>().Select(t => t.Text));
+
+    private static JsonElement Json(CallToolResult result)
+    {
+        Assert.True(result.IsError != true, "Tool error: " + Text(result));
+        return JsonDocument.Parse(Text(result)).RootElement.Clone();
+    }
+
+    private static string Error(CallToolResult result)
+    {
+        Assert.True(result.IsError == true, "Expected a tool error, got: " + Text(result));
+        return Text(result);
+    }
+
+    private async Task<CallToolResult> CallAsync(string tool, Dictionary<string, object?> args)
+    {
+        await using var client = await host.ClientAsync(host.WriteToken);
+        return await client.CallToolAsync(tool, args, cancellationToken: Ct);
+    }
+
+    private static JsonElement Input(object value) => JsonSerializer.SerializeToElement(value);
+
+    private async Task<string> NewImageAsync()
+    {
+        await using var db = host.NewDb();
+        var image = new ContentImage { FileName = "a.png", ContentType = "image/png", StoredPath = $"{Guid.NewGuid():N}.png" };
+        db.ContentImages.Add(image);
+        await db.SaveChangesAsync(Ct);
+        return image.Id;
+    }
+
+    private async Task<int> NewConditionAsync()
+    {
+        await using var db = host.NewDb();
+        var condition = new ComponentCondition { Key = $"brukt-{Guid.NewGuid():N}" };
+        db.ComponentConditions.Add(condition);
+        await db.SaveChangesAsync(Ct);
+        return condition.Id;
+    }
+
+    private static Order NewOrder(int? buildId) => new()
+    {
+        Reference = $"r-{Guid.NewGuid():N}"[..20], VippsReference = $"v-{Guid.NewGuid():N}"[..20],
+        PublicToken = $"token-{Guid.NewGuid():N}",
+        Status = OrderStatus.Pending, Locale = "no",
+        BuyerName = "Ola Nordmann", BuyerEmail = "ola@example.com", BuyerPhone = "4791234567",
+        DeliveryMethod = DeliveryMethod.Pickup, DeliveryLabel = "Henting",
+        BuildTitle = "Gaming-PC", BuildSlug = "gaming-pc", BuildPriceInOre = 1_899_000, TotalInOre = 1_899_000,
+        TermsAcceptedAt = DateTime.UtcNow, PcBuildId = buildId
+    };
+
+    /// <summary>An unpublished build with one part with a condition and one image, written straight to the database.</summary>
+    private async Task<(int Id, int ConditionId, string ImageId)> SeedDraftAsync()
+    {
+        var conditionId = await NewConditionAsync();
+        var imageId = await NewImageAsync();
+        await using var db = host.NewDb();
+        var build = new PcBuild
+        {
+            Slug = $"utkast-{Guid.NewGuid():N}",
+            PriceNok = 10000,
+            Translations = [new PcBuildTranslation { Locale = "no", Title = "Utkast-PC", Summary = "Kort" }],
+            Components =
+            [
+                new PcBuildComponent
+                {
+                    Name = "Ryzen 7", ComponentConditionId = conditionId, SortOrder = 0,
+                    Translations = [new PcBuildComponentTranslation { Locale = "en", Name = "Ryzen 7 en" }]
+                }
+            ],
+            Images = [new PcBuildImage { ContentImageId = imageId, SortOrder = 0 }],
+        };
+        db.PcBuilds.Add(build);
+        await db.SaveChangesAsync(Ct);
+        return (build.Id, conditionId, imageId);
+    }
+
+    private async Task<PcBuild> BuildAsync(int id)
+    {
+        await using var db = host.NewDb();
+        return await db.PcBuilds.AsNoTracking()
+            .Include(b => b.Translations)
+            .Include(b => b.Components).ThenInclude(c => c.Translations)
+            .Include(b => b.Images)
+            .AsSplitQuery()
+            .SingleAsync(b => b.Id == id, Ct);
+    }
+
+    private async Task<List<ContentVersion>> VersionsAsync(int id)
+    {
+        await using var db = host.NewDb();
+        return await db.ContentVersions.Where(v => v.EntityType == ContentEntityTypes.Build && v.EntityId == id)
+            .OrderBy(v => v.Number).ToListAsync(Ct);
+    }
+
+    private async Task<string> UpdatedAtAsync(int id) =>
+        Json(await CallAsync("get_build", new() { ["id"] = id })).GetProperty("updatedAt").GetString()!;
+
+    private async Task<int> BuildCountAsync()
+    {
+        await using var db = host.NewDb();
+        return await db.PcBuilds.CountAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Create_saves_an_unpublished_draft_even_when_published_is_sent_and_records_the_mcp_source()
+    {
+        var conditionId = await NewConditionAsync();
+        var result = Json(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new
+            {
+                published = true,
+                priceNok = 14990,
+                category = "gaming",
+                translations = new[]
+                {
+                    new { locale = "no", title = "Ny spill-PC", summary = "Rask", description = "Norsk tekst" },
+                    new { locale = "en", title = "New gaming PC", summary = "Fast", description = "English text" },
+                },
+                components = new[] { new { name = "Ryzen 5", componentConditionId = conditionId, sortOrder = 0 } },
+                images = new[] { new { url = "https://images.test/create/ok.png" } },
+            }),
+        }));
+
+        var id = result.GetProperty("id").GetInt32();
+        Assert.Empty(result.GetProperty("imageFailures").EnumerateArray());
+        Assert.Equal($"{McpToolHost.SiteBase}/no/admin/builds?edit={id}", result.GetProperty("adminUrl").GetString());
+        Assert.False(string.IsNullOrEmpty(result.GetProperty("updatedAt").GetString()));
+
+        var build = await BuildAsync(id);
+        Assert.False(build.Published);
+        Assert.Equal(BuildAvailability.Available, build.Availability);
+        Assert.Equal(14990, build.PriceNok);
+        Assert.Equal(2, build.Translations.Count);
+        Assert.Equal(conditionId, Assert.Single(build.Components).ComponentConditionId);
+        Assert.Single(build.Images);
+
+        var version = Assert.Single(await VersionsAsync(id));
+        Assert.Equal((ContentActions.Create, ContentSources.Mcp, "Claude", host.AdminId),
+            (version.Action, version.Source, version.ClientName, version.UserId));
+    }
+
+    [Fact]
+    public async Task Update_of_a_draft_with_a_partial_input_keeps_omitted_parts_and_photos()
+    {
+        var (id, conditionId, imageId) = await SeedDraftAsync();
+
+        var result = Json(await CallAsync("update_build_draft", new()
+        {
+            ["id"] = id,
+            ["updatedAt"] = await UpdatedAtAsync(id),
+            ["build"] = Input(new { priceNok = 12500, published = true }),
+        }));
+        Assert.Equal(id, result.GetProperty("id").GetInt32());
+
+        var build = await BuildAsync(id);
+        Assert.Equal(12500, build.PriceNok);
+        Assert.False(build.Published);
+        Assert.Equal("Utkast-PC", Assert.Single(build.Translations).Title);
+        var part = Assert.Single(build.Components);
+        Assert.Equal(("Ryzen 7", conditionId), (part.Name, part.ComponentConditionId));
+        Assert.Equal("Ryzen 7 en", Assert.Single(part.Translations).Name);
+        Assert.Equal([imageId], build.Images.Select(i => i.ContentImageId));
+
+        var version = Assert.Single(await VersionsAsync(id));
+        Assert.Equal((ContentSources.Mcp, "Claude"), (version.Source, version.ClientName));
+    }
+
+    [Fact]
+    public async Task Update_replaces_images_in_the_given_order_with_existing_ids_and_new_urls()
+    {
+        var (id, _, imageId) = await SeedDraftAsync();
+        var other = await NewImageAsync();
+
+        Json(await CallAsync("update_build_draft", new()
+        {
+            ["id"] = id,
+            ["updatedAt"] = await UpdatedAtAsync(id),
+            ["build"] = Input(new
+            {
+                images = new object[] { new { id = other }, new { url = "https://images.test/order/ok.png" }, new { id = imageId } },
+            }),
+        }));
+
+        var build = await BuildAsync(id);
+        var ids = build.Images.OrderBy(i => i.SortOrder).Select(i => i.ContentImageId).ToList();
+        Assert.Equal(3, ids.Count);
+        Assert.Equal(other, ids[0]);
+        Assert.Equal(imageId, ids[2]);
+    }
+
+    [Theory]
+    [InlineData("published")]
+    [InlineData("held")]
+    [InlineData("soldOn")]
+    [InlineData("sold")]
+    [InlineData("ordered")]
+    public async Task Update_of_a_build_that_is_not_a_draft_is_refused_and_writes_nothing(string state)
+    {
+        var (id, _, imageId) = await SeedDraftAsync();
+        await using (var db = host.NewDb())
+        {
+            var build = await db.PcBuilds.SingleAsync(b => b.Id == id, Ct);
+            var order = NewOrder(state == "ordered" ? id : null);
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(Ct);
+            switch (state)
+            {
+                case "published": build.Published = true; break;
+                case "held": build.HeldByOrderId = order.Id; break;
+                case "soldOn": build.SoldOn = new DateOnly(2026, 1, 2); break;
+                case "sold": build.Availability = BuildAvailability.Sold; break;
+            }
+            build.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(Ct);
+        }
+        var before = await BuildAsync(id);
+        var url = $"https://images.test/refused-{state}-{Guid.NewGuid():N}/ok.png";
+
+        var error = Error(await CallAsync("update_build_draft", new()
+        {
+            ["id"] = id,
+            ["updatedAt"] = await UpdatedAtAsync(id),
+            ["build"] = Input(new { priceNok = 1, images = new[] { new { url } } }),
+        }));
+
+        Assert.Equal(NotDraft, error);
+        var after = await BuildAsync(id);
+        Assert.Equal((10000, before.UpdatedAt), (after.PriceNok, after.UpdatedAt));
+        Assert.Equal([imageId], after.Images.Select(i => i.ContentImageId));
+        Assert.Empty(await VersionsAsync(id));
+        lock (host.ImageRequests) Assert.DoesNotContain(host.ImageRequests, u => u.AbsoluteUri == url);
+    }
+
+    [Fact]
+    public async Task Update_without_updated_at_is_a_tool_error()
+    {
+        var (id, _, _) = await SeedDraftAsync();
+
+        var error = Error(await CallAsync("update_build_draft", new()
+        {
+            ["id"] = id,
+            ["build"] = Input(new { priceNok = 1 }),
+        }));
+
+        Assert.Contains("updatedAt", error);
+        Assert.Equal(10000, (await BuildAsync(id)).PriceNok);
+    }
+
+    [Fact]
+    public async Task Update_with_a_stale_updated_at_returns_the_changed_message()
+    {
+        var (id, _, _) = await SeedDraftAsync();
+        var read = await UpdatedAtAsync(id);
+        await using (var db = host.NewDb())
+        {
+            var build = await db.PcBuilds.SingleAsync(b => b.Id == id, Ct);
+            build.UpdatedAt = DateTime.UtcNow.AddSeconds(5);
+            await db.SaveChangesAsync(Ct);
+        }
+
+        var error = Error(await CallAsync("update_build_draft", new()
+        {
+            ["id"] = id,
+            ["updatedAt"] = read,
+            ["build"] = Input(new { priceNok = 1 }),
+        }));
+
+        Assert.Equal(ToolErrors.Changed, error);
+        Assert.Equal(10000, (await BuildAsync(id)).PriceNok);
+        Assert.Empty(await VersionsAsync(id));
+    }
+
+    [Fact]
+    public async Task Update_of_a_missing_build_says_so()
+    {
+        var error = Error(await CallAsync("update_build_draft", new()
+        {
+            ["id"] = int.MaxValue,
+            ["updatedAt"] = "2026-01-01T00:00:00.000Z",
+            ["build"] = Input(new { priceNok = 1 }),
+        }));
+
+        Assert.Equal($"No build with id {int.MaxValue}.", error);
+    }
+
+    [Fact]
+    public async Task Failed_image_urls_are_left_out_and_listed()
+    {
+        var result = Json(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new
+            {
+                translations = new[] { new { locale = "no", title = "Med bilder" } },
+                images = new[]
+                {
+                    new { url = "https://images.test/failed/ok.png" },
+                    new { url = "https://images.test/failed/missing.png" },
+                },
+            }),
+        }));
+
+        var failure = Assert.Single(result.GetProperty("imageFailures").EnumerateArray()).GetString()!;
+        Assert.Contains("https://images.test/failed/missing.png", failure);
+        Assert.EndsWith("The image was left out.", failure);
+        Assert.Single((await BuildAsync(result.GetProperty("id").GetInt32())).Images);
+    }
+
+    [Fact]
+    public async Task An_unknown_condition_or_class_id_returns_the_validation_message_and_saves_nothing()
+    {
+        var before = await BuildCountAsync();
+
+        var condition = Error(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new
+            {
+                translations = new[] { new { locale = "no", title = "Ukjent tilstand" } },
+                components = new[] { new { name = "Ryzen 5", componentConditionId = int.MaxValue, sortOrder = 0 } },
+            }),
+        }));
+        var buildClass = Error(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new
+            {
+                buildClassId = int.MaxValue,
+                translations = new[] { new { locale = "no", title = "Ukjent klasse" } },
+            }),
+        }));
+
+        Assert.Equal("That component condition does not exist.", condition);
+        Assert.Equal("That build class does not exist.", buildClass);
+        Assert.Equal(before, await BuildCountAsync());
+    }
+
+    [Fact]
+    public async Task An_unknown_image_id_is_refused_before_anything_is_saved()
+    {
+        var before = await BuildCountAsync();
+
+        var error = Error(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = Input(new
+            {
+                translations = new[] { new { locale = "no", title = "Ukjent bilde" } },
+                images = new[] { new { id = "no-such-image" } },
+            }),
+        }));
+
+        Assert.Contains("no-such-image", error);
+        Assert.Equal(before, await BuildCountAsync());
+    }
+
+    [Fact]
+    public async Task A_null_image_is_a_validation_error()
+    {
+        var before = await BuildCountAsync();
+
+        var error = Error(await CallAsync("create_build_draft", new()
+        {
+            ["build"] = JsonDocument.Parse("""{"translations":[{"locale":"no","title":"Null"}],"images":[null]}""").RootElement.Clone(),
+        }));
+
+        Assert.StartsWith("Nothing was saved.", error);
+        Assert.Equal(before, await BuildCountAsync());
+    }
+
+    [Fact]
+    public async Task Create_without_a_translation_returns_the_validation_message()
+    {
+        var error = Error(await CallAsync("create_build_draft", new() { ["build"] = Input(new { priceNok = 1 }) }));
+
+        Assert.StartsWith("Nothing was saved.", error);
+        Assert.Contains("translation", error, StringComparison.OrdinalIgnoreCase);
+    }
+}

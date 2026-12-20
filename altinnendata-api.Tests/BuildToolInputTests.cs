@@ -187,4 +187,15 @@ public class BuildToolInputTests
 
         Assert.True(v.Validate(new BuildToolInput { Clear = ["finnUrl"] }).IsValid);
     }
+
+    [Fact]
+    public void Validator_refuses_null_list_elements_without_throwing()
+    {
+        var v = new BuildToolInputValidator();
+
+        Assert.False(v.Validate(new BuildToolInput { Images = [null!] }).IsValid);
+        Assert.False(v.Validate(new BuildToolInput { Clear = [null!] }).IsValid);
+        Assert.False(v.Validate(new BuildToolInput { Translations = [null!] }).IsValid);
+        Assert.False(v.Validate(new BuildToolInput { Components = [null!] }).IsValid);
+    }
 }
