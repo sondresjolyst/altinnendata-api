@@ -19,9 +19,9 @@ namespace altinnendata_api.Features.Mcp
     /// the article and FAQ services with an MCP change source, so it lands unpublished and is recorded in the history.
     /// A published item is refused. The owner reviews and publishes in admin.
     /// An update merges with the item as it is inside the save, after the row lock, so an admin change committed in
-    /// the meantime is kept. Hidden blocks stay hidden: a block after a hidden marker is hidden, an image that was
-    /// hidden stays hidden, and a text block that was hidden stays hidden when its heading and body are unchanged.
-    /// Edited text without the marker is a new, visible block.
+    /// the meantime is kept. Hidden blocks are opaque to the assistant: get_article shows a placeholder line in their
+    /// place, and an update puts each hidden block back unchanged, so the assistant can never read, change, remove or
+    /// unhide one.
     /// </summary>
     public sealed partial class ContentWriteTools(
         ArticleService articles,
@@ -40,7 +40,10 @@ namespace altinnendata_api.Features.Mcp
         private const string DefaultAnchor = "sporsmal";
 
         private const string MarkdownHelp =
-            "Markdown. Each \"## heading\" starts a new text block. A line with only an image, \"![alt text](https://...)\", becomes an image block: the image is downloaded and stored, and alt text is required. At most 50 blocks and 20 new images. A block after a \"<!-- hidden -->\" line is hidden on the site. Keep the line to keep it hidden. Other markdown stays as it is inside a text block.";
+            "Markdown. Each \"## heading\" starts a new text block. A line with only an image, \"![alt text](https://...)\", becomes an image block: the image is downloaded and stored, and alt text is required. At most 50 blocks and 20 new images. Other markdown stays as it is inside a text block.";
+
+        private const string HiddenHelp =
+            " Hidden blocks are shown as \"<!-- hidden block N -->\" lines. Keep them where they are. You cannot see or change hidden blocks. The owner edits them in admin. Lines \"<!-- block -->\" separate blocks.";
 
         [McpServerTool(Name = "create_article_draft", Title = "Create an article draft", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
         [Description("Creates a new article as an unpublished draft. Drafts are never published by this tool: the site owner reviews and publishes them in admin. Returns the id, the slug, the admin link and any images that could not be added (their lines are kept as text).")]
@@ -66,16 +69,16 @@ namespace altinnendata_api.Features.Mcp
             try
             {
                 await ResolveImagesAsync(draft, coverImageUrl, state, "The article has no cover image.", ct);
-                var (input, blocks) = Build(draft, state, null, slug, state.Cover(coverImageUrl) ?? null);
+                var built = Build(draft, state, null, slug, state.Cover(coverImageUrl));
 
-                var result = await articles.CreateAsync(input, source, ct);
+                var result = await articles.CreateAsync(built.Input, source, ct);
                 if (!result.Succeeded)
                 {
                     await CleanUpAsync(state, 0);
-                    return ToolErrors.From(result, "The article could not be created.", blocks);
+                    return ToolErrors.From(result, "The article could not be created.", built.Blocks);
                 }
 
-                return ArticleResult(result.Value!, state);
+                return ArticleResult(result.Value!, state, built);
             }
             catch
             {
@@ -85,7 +88,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "update_article_draft", Title = "Update an article draft", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
-        [Description("Replaces the title, summary and body of an unpublished article draft. A published article is refused: the owner must unpublish it in admin first. The draft is never published by this tool. When every English field is left out, the English translation is kept as it is. When coverImageUrl is left out, the cover is kept. Images already on the site, as get_article gives them, are reused with their caption and layout. A block after a \"<!-- hidden -->\" line is hidden on the site. Keep the line to keep it hidden.")]
+        [Description("Replaces the title, summary and body of an unpublished article draft. A published article is refused: the owner must unpublish it in admin first. The draft is never published by this tool. When every English field is left out, the English translation is kept as it is. When coverImageUrl is left out, the cover is kept. Images already on the site, as get_article gives them, are reused with their caption and layout. A hidden block whose line is left out is kept at the end, and keptHiddenBlocks lists it." + HiddenHelp)]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
         public async Task<CallToolResult> UpdateArticleDraft(
             RequestContext<CallToolRequestParams> request,
@@ -114,21 +117,20 @@ namespace altinnendata_api.Features.Mcp
             {
                 await ResolveImagesAsync(draft, coverImageUrl, state, "The cover was not changed.", ct);
 
-                IReadOnlyList<LocaleBlocks> blocks = [];
+                Built? built = null;
                 var result = await articles.UpdateAsync(id, article =>
                 {
-                    var (input, built) = Build(draft, state, article, null, state.Cover(coverImageUrl) ?? article.CoverImageId);
-                    blocks = built;
-                    return input;
+                    built = Build(draft, state, article, null, state.Cover(coverImageUrl) ?? article.CoverImageId);
+                    return built.Input;
                 }, source, requireUnpublished: true, ct);
 
                 if (!result.Succeeded)
                 {
                     await CleanUpAsync(state, id);
-                    return ToolErrors.From(result, $"No article with id {id}.", blocks);
+                    return ToolErrors.From(result, $"No article with id {id}.", built?.Blocks ?? []);
                 }
 
-                return ArticleResult(result.Value!, state);
+                return ArticleResult(result.Value!, state, built);
             }
             catch
             {
@@ -194,12 +196,16 @@ namespace altinnendata_api.Features.Mcp
             return ToolResults.Ok(new { saved.Id, saved.Anchor, AdminUrl = McpLinks.AdminFaq(config, saved.Id) });
         }
 
-        private CallToolResult ArticleResult(ArticleAdminDto article, ImageState state) => ToolResults.Ok(new
+        private CallToolResult ArticleResult(ArticleAdminDto article, ImageState state, Built? built) => ToolResults.Ok(new
         {
             article.Id,
             article.Slug,
             AdminUrl = McpLinks.AdminArticle(config, article.Id),
             ImageFailures = state.Failures,
+            KeptHiddenBlocks = built?.KeptHidden ?? [],
+            IgnoredPlaceholders = built?.Ignored ?? [],
+            KeptHiddenBlocksEn = built?.KeptHiddenEn ?? [],
+            IgnoredPlaceholdersEn = built?.IgnoredEn ?? [],
         });
 
         /// <summary>Removes the images this call stored, when the save did not happen. Never throws.</summary>
@@ -281,7 +287,8 @@ namespace altinnendata_api.Features.Mcp
             {
                 if (string.IsNullOrWhiteSpace(image.Alt))
                 {
-                    state.Failures.Add($"{image.Url}: missing alt text. Write it as ![description](url). The line is kept as text.");
+                    var outcome = OwnImageId(image.Url.Trim()) != null ? "The line was left out." : "The line is kept as text.";
+                    state.Failures.Add($"{image.Url}: missing alt text. Write it as ![description](url). {outcome}");
                     continue;
                 }
                 var (id, error) = await state.ResolveAsync(this, image.Url, ct);
@@ -295,25 +302,32 @@ namespace altinnendata_api.Features.Mcp
             }
         }
 
+        /// <summary>The input for the draft, the error keys of its blocks, and what happened to each locale's hidden blocks.</summary>
+        private sealed record Built(
+            ArticleInput Input, List<LocaleBlocks> Blocks,
+            IReadOnlyList<int> KeptHidden, IReadOnlyList<int> Ignored,
+            IReadOnlyList<int> KeptHiddenEn, IReadOnlyList<int> IgnoredEn);
+
         /// <summary>
         /// The input for the draft. <paramref name="current"/> is the article inside the save on an update, or null on
-        /// create. It gives the English translation to keep and the blocks whose hidden state and image settings carry
-        /// over. Pure, because the save can run it more than once.
+        /// create. It gives the English translation to keep, the hidden blocks and the image settings that carry over.
+        /// Pure, because the save can run it more than once.
         /// </summary>
-        private static (ArticleInput, List<LocaleBlocks>) Build(Draft draft, ImageState state, Article? current, string? slug, string? cover)
+        private Built Build(Draft draft, ImageState state, Article? current, string? slug, string? cover)
         {
             var translations = new List<ArticleTranslationInput>();
             var blocks = new List<LocaleBlocks>();
 
-            var (no, noKinds) = Sections(draft.No, state, Existing(current, Locales.Default));
-            translations.Add(new(Locales.Default, draft.Title ?? "", draft.Summary ?? "", no));
-            blocks.Add(new(Locales.Default, noKinds));
+            var no = Sections(draft.No, state, Existing(current, Locales.Default));
+            translations.Add(new(Locales.Default, draft.Title ?? "", draft.Summary ?? "", no.Json));
+            blocks.Add(new(Locales.Default, no.Kinds));
 
+            MergedSections? en = null;
             if (draft.TitleEn != null)
             {
-                var (en, enKinds) = Sections(draft.En ?? [], state, Existing(current, English));
-                translations.Add(new(English, draft.TitleEn, draft.SummaryEn ?? "", en));
-                blocks.Add(new(English, enKinds));
+                en = Sections(draft.En ?? [], state, Existing(current, English));
+                translations.Add(new(English, draft.TitleEn, draft.SummaryEn ?? "", en.Json));
+                blocks.Add(new(English, en.Kinds));
             }
             else if (current?.Translations.FirstOrDefault(t => t.Locale == English) is { } keep)
             {
@@ -322,7 +336,8 @@ namespace altinnendata_api.Features.Mcp
                 blocks.Add(new(English, Kinds(sections)));
             }
 
-            return (new ArticleInput(slug, false, cover, translations), blocks);
+            return new Built(new ArticleInput(slug, false, cover, translations), blocks,
+                no.KeptHidden, no.Ignored, en?.KeptHidden ?? [], en?.Ignored ?? []);
         }
 
         private static JsonElement? Existing(Article? article, string locale) =>
@@ -339,35 +354,47 @@ namespace altinnendata_api.Features.Mcp
             e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
         private static bool Visible(JsonElement e) =>
-            e.TryGetProperty("visible", out var v) && v.ValueKind == JsonValueKind.True;
-
-        /// <summary>A block of the current article that a new block can take settings from. Used once at most.</summary>
-        private sealed class OldBlock(JsonElement section)
-        {
-            public JsonElement Section { get; } = section;
-            public bool Used { get; set; }
-        }
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty("visible", out var v) && v.ValueKind == JsonValueKind.True;
 
         /// <summary>
-        /// The editor's sections for the blocks. An image that could not be added stays as text. An image already in
-        /// <paramref name="existing"/> keeps its caption, text, layout and hidden state. A text block stays hidden when
-        /// it matches a hidden block of <paramref name="existing"/> word for word.
+        /// The sections of one locale. <see cref="KeptHidden"/> are hidden blocks whose placeholder was missing, so they
+        /// were added at the end. <see cref="Ignored"/> are placeholders that named no hidden block.
         /// </summary>
-        private static (JsonElement, List<string>) Sections(IReadOnlyList<MarkdownBlock> markdown, ImageState state, JsonElement? existing)
-        {
-            var old = existing is { ValueKind: JsonValueKind.Array } array
-                ? array.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object).Select(s => new OldBlock(s)).ToList()
-                : [];
+        private sealed record MergedSections(JsonElement Json, List<string> Kinds, List<int> KeptHidden, List<int> Ignored);
 
-            var sections = new List<Dictionary<string, object?>>();
+        /// <summary>
+        /// The editor's sections for the blocks. Hidden blocks are opaque: a placeholder puts the stored hidden block
+        /// back unchanged at its place, and a hidden block without a placeholder is added unchanged at the end, so the
+        /// assistant can neither change, remove nor show one. A visible image already in <paramref name="existing"/>
+        /// keeps its caption, text and layout. An image found only among the hidden blocks stays hidden. An image that
+        /// could not be added stays as text, except a site image without alt text, which is left out.
+        /// </summary>
+        private MergedSections Sections(IReadOnlyList<MarkdownBlock> markdown, ImageState state, JsonElement? existing)
+        {
+            var old = existing is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray().ToList() : [];
+            var hidden = Enumerable.Range(0, old.Count)
+                .Where(i => old[i].ValueKind == JsonValueKind.Object && !Visible(old[i]))
+                .ToList();
+            var placed = new HashSet<int>();
+            var usedImages = new HashSet<int>();
+            var ignored = new List<int>();
+
+            var sections = new List<object>();
+            var kinds = new List<string>();
             Dictionary<string, object?>? open = null;
 
             // Text right after an image that could not be added joins the text the image line went into.
             var afterFailedImage = false;
 
-            void Text(string? heading, string body, bool hidden, bool join)
+            void Add(object section, string kind)
             {
-                if (join && open != null && (bool)open["visible"]! == !hidden)
+                sections.Add(section);
+                kinds.Add(kind);
+            }
+
+            void Text(string? heading, string body, bool join)
+            {
+                if (join && open != null)
                 {
                     var current = (string)open["body"]!;
                     open["body"] = current.Length == 0 ? body : current + "\n\n" + body;
@@ -375,69 +402,71 @@ namespace altinnendata_api.Features.Mcp
                 }
                 open = new Dictionary<string, object?>
                 {
-                    ["id"] = NewId(), ["type"] = "text", ["visible"] = !hidden, ["heading"] = heading, ["body"] = body,
+                    ["id"] = NewId(), ["type"] = "text", ["visible"] = true, ["heading"] = heading, ["body"] = body,
                 };
-                sections.Add(open);
+                Add(open, "text");
             }
 
             foreach (var block in markdown)
             {
                 switch (block)
                 {
-                    case TextBlock text:
-                        var join = text.Heading == null && afterFailedImage;
-                        var hidden = text.Hidden || (!join && TakeHiddenText(old, text));
-                        Text(text.Heading, text.Body, hidden, join);
+                    case HiddenPlaceholder placeholder:
+                        if (hidden.Contains(placeholder.Index) && placed.Add(placeholder.Index))
+                            Add(old[placeholder.Index], Str(old[placeholder.Index], "type") ?? "");
+                        else
+                            ignored.Add(placeholder.Index);
+                        open = null;
                         afterFailedImage = false;
                         break;
+
+                    case TextBlock text:
+                        Text(text.Heading, text.Body, join: text.Heading == null && afterFailedImage);
+                        afterFailedImage = false;
+                        break;
+
                     case ImageBlock image:
                         var imageId = string.IsNullOrWhiteSpace(image.Alt) ? null : state.IdOf(image.Url);
                         if (imageId == null)
                         {
-                            Text(null, $"![{image.Alt}]({image.Url})", image.Hidden, join: true);
+                            // A site image needs its alt text. Kept as text it would show its address on the page.
+                            if (OwnImageId(image.Url.Trim()) != null && string.IsNullOrWhiteSpace(image.Alt)) break;
+                            Text(null, $"![{image.Alt}]({image.Url})", join: true);
                             afterFailedImage = true;
                             break;
                         }
 
-                        var match = old.FirstOrDefault(o => !o.Used && Str(o.Section, "type") == "image" && Str(o.Section, "imageId") == imageId);
-                        if (match != null) match.Used = true;
+                        var match = Enumerable.Range(0, old.Count).Cast<int?>().FirstOrDefault(i =>
+                            Visible(old[i!.Value]) && !usedImages.Contains(i.Value)
+                            && Str(old[i.Value], "type") == "image" && Str(old[i.Value], "imageId") == imageId);
+                        var hiddenOnly = match == null && hidden.Any(i => Str(old[i], "type") == "image" && Str(old[i], "imageId") == imageId);
+                        var from = match ?? (hiddenOnly ? hidden.First(i => Str(old[i], "type") == "image" && Str(old[i], "imageId") == imageId) : null);
+                        if (match != null) usedImages.Add(match.Value);
+
                         var section = new Dictionary<string, object?>
                         {
-                            ["id"] = match == null ? NewId() : Str(match.Section, "id") ?? NewId(),
+                            ["id"] = match != null ? Str(old[match.Value], "id") ?? NewId() : NewId(),
                             ["type"] = "image",
-                            ["visible"] = !image.Hidden && (match == null || Visible(match.Section)),
+                            ["visible"] = !hiddenOnly,
                             ["imageId"] = imageId,
                             ["alt"] = image.Alt.Trim(),
-                            ["layout"] = match == null ? "standard" : Str(match.Section, "layout") ?? "standard",
+                            ["layout"] = from == null ? "standard" : Str(old[from.Value], "layout") ?? "standard",
                         };
-                        if (match != null && Str(match.Section, "caption") is { } caption) section["caption"] = caption;
-                        if (match != null && Str(match.Section, "text") is { } imageText) section["text"] = imageText;
-                        sections.Add(section);
+                        if (from != null && Str(old[from.Value], "caption") is { } caption) section["caption"] = caption;
+                        if (from != null && Str(old[from.Value], "text") is { } imageText) section["text"] = imageText;
+                        Add(section, "image");
                         open = null;
                         afterFailedImage = false;
                         break;
                 }
             }
 
-            return (JsonSerializer.SerializeToElement(sections), sections.Select(s => (string)s["type"]!).ToList());
+            // A hidden block the markdown left out is kept, unchanged and hidden, at the end.
+            var kept = hidden.Where(i => !placed.Contains(i)).ToList();
+            foreach (var i in kept) Add(old[i], Str(old[i], "type") ?? "");
+
+            return new MergedSections(JsonSerializer.SerializeToElement(sections), kinds, kept, ignored);
         }
-
-        /// <summary>True when an unused hidden text block of the current article has the same heading and body.</summary>
-        private static bool TakeHiddenText(List<OldBlock> old, TextBlock text)
-        {
-            var match = old.FirstOrDefault(o => !o.Used
-                && Str(o.Section, "type") == "text"
-                && !Visible(o.Section)
-                && Same(Str(o.Section, "heading"), text.Heading)
-                && Same(Str(o.Section, "body"), text.Body));
-            if (match == null) return false;
-            match.Used = true;
-            return true;
-        }
-
-        private static bool Same(string? a, string? b) => Normal(a) == Normal(b);
-
-        private static string Normal(string? s) => (s ?? "").Replace("\r\n", "\n").Trim();
 
         private static string NewId() => Guid.NewGuid().ToString("N");
 

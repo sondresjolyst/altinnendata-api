@@ -188,50 +188,40 @@ public class ArticleMarkdownTests
     }
 
     [Fact]
-    public void A_hidden_marker_hides_the_next_block_only_and_is_left_out_of_the_text()
+    public void A_hidden_block_line_is_a_placeholder_with_its_index_and_is_left_out_of_the_text()
+    {
+        var split = ArticleMarkdown.Split("Intro.\n\n<!-- hidden block 1 -->\n\nAfter.\n\n## Next\n\nText.\n<!-- hidden block 12 -->\n");
+        Assert.Equal(5, split.Blocks.Count);
+        Assert.Equal("Intro.", Text(split.Blocks[0]).Body);
+        Assert.Equal(1, Assert.IsType<HiddenPlaceholder>(split.Blocks[1]).Index);
+        Assert.Equal("After.", Text(split.Blocks[2]).Body);
+        Assert.Equal("Next", Text(split.Blocks[3]).Heading);
+        Assert.Equal("Text.", Text(split.Blocks[3]).Body);
+        Assert.Equal(12, Assert.IsType<HiddenPlaceholder>(split.Blocks[4]).Index);
+    }
+
+    [Fact]
+    public void A_block_separator_splits_two_text_blocks_without_heading()
+    {
+        var split = ArticleMarkdown.Split("One.\n\n<!-- block -->\n\nTwo.\n\n<!-- block -->\n\n## Three\n\nBody.");
+        Assert.Equal(3, split.Blocks.Count);
+        Assert.Equal(("One.", (string?)null), (Text(split.Blocks[0]).Body, Text(split.Blocks[0]).Heading));
+        Assert.Equal(("Two.", (string?)null), (Text(split.Blocks[1]).Body, Text(split.Blocks[1]).Heading));
+        Assert.Equal("Three", Text(split.Blocks[2]).Heading);
+        Assert.DoesNotContain(split.Blocks.OfType<TextBlock>(), b => b.Body.Contains("<!--"));
+    }
+
+    [Fact]
+    public void Other_comments_and_lines_like_the_markers_stay_text()
     {
         var split = ArticleMarkdown.Split(
-            "Intro.\n\n<!-- hidden -->\n\n## Secret\n\nHidden body.\n\n## Open\n\nVisible.\n\n<!-- hidden -->\n\n![Alt](https://x.test/a.png)\n\nAfter.");
-        Assert.Equal(5, split.Blocks.Count);
-        Assert.False(Text(split.Blocks[0]).Hidden);
-        Assert.Equal("Intro.", Text(split.Blocks[0]).Body);
-        Assert.True(Text(split.Blocks[1]).Hidden);
-        Assert.Equal("Secret", Text(split.Blocks[1]).Heading);
-        Assert.Equal("Hidden body.", Text(split.Blocks[1]).Body);
-        Assert.False(Text(split.Blocks[2]).Hidden);
-        Assert.Equal("Visible.", Text(split.Blocks[2]).Body);
-        Assert.True(Assert.IsType<ImageBlock>(split.Blocks[3]).Hidden);
-        Assert.False(Text(split.Blocks[4]).Hidden);
-        Assert.DoesNotContain(split.Blocks.OfType<TextBlock>(), b => b.Body.Contains("hidden"));
-    }
-
-    [Fact]
-    public void A_hidden_marker_before_text_without_heading_hides_that_text()
-    {
-        var split = ArticleMarkdown.Split("Open.\n\n<!-- hidden -->\nSecret line.\n");
-        Assert.Equal(2, split.Blocks.Count);
-        Assert.False(Text(split.Blocks[0]).Hidden);
-        var hidden = Text(split.Blocks[1]);
-        Assert.True(hidden.Hidden);
-        Assert.Equal("Secret line.", hidden.Body);
-    }
-
-    [Fact]
-    public void Other_comments_and_a_marker_inside_a_paragraph_stay_text()
-    {
-        var split = ArticleMarkdown.Split("<!-- note -->\n\nText <!-- hidden --> inline.");
+            "<!-- note -->\n\nText <!-- block --> inline.\n\n<!-- hidden block x -->\n\n<!-- hidden -->\n\n<!-- hidden block -1 -->");
         var block = Text(Assert.Single(split.Blocks));
-        Assert.False(block.Hidden);
         Assert.Contains("<!-- note -->", block.Body);
-        Assert.Contains("<!-- hidden --> inline.", block.Body);
-    }
-
-    [Fact]
-    public void A_trailing_marker_hides_nothing()
-    {
-        var block = Text(Assert.Single(ArticleMarkdown.Split("Text.\n\n<!-- hidden -->\n").Blocks));
-        Assert.False(block.Hidden);
-        Assert.Equal("Text.", block.Body);
+        Assert.Contains("<!-- block --> inline.", block.Body);
+        Assert.Contains("<!-- hidden block x -->", block.Body);
+        Assert.Contains("<!-- hidden -->", block.Body);
+        Assert.Contains("<!-- hidden block -1 -->", block.Body);
     }
 
     [Fact]

@@ -783,32 +783,6 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
-    public async Task Hidden_text_and_image_blocks_round_trip_and_stay_hidden()
-    {
-        const string markdown =
-            "Synlig.\n\n<!-- hidden -->\n\n## Skjult\n\nSkjult tekst.\n\n<!-- hidden -->\n\n![Skjult bilde](https://images.test/hidden-ok.png)\n\n## Åpen\n\nÅpen tekst.";
-        var id = await CreateDraftAsync(markdown, "Skjulte blokker");
-
-        var sections = Sections((await ArticleAsync(id)).Translations.Single());
-        Assert.Equal([true, false, false, true], sections.Select(Visible));
-
-        var round = await MarkdownOfAsync(id);
-        var imageId = Str(sections[2], "imageId");
-        Assert.Equal(
-            $"Synlig.\n\n<!-- hidden -->\n\n## Skjult\n\nSkjult tekst.\n\n<!-- hidden -->\n\n![Skjult bilde]({McpToolHost.SiteBase}/content-images/{imageId})\n\n## Åpen\n\nÅpen tekst.",
-            round);
-
-        Json(await CallAsync("update_article_draft", new()
-        {
-            ["id"] = id, ["title"] = "Skjulte blokker", ["summary"] = "Kort.", ["markdown"] = round.Replace("Åpen tekst.", "Ny åpen tekst."),
-        }));
-        var after = Sections((await ArticleAsync(id)).Translations.Single());
-        Assert.Equal([true, false, false, true], after.Select(Visible));
-        Assert.Equal("Ny åpen tekst.", Str(after[3], "body"));
-        Assert.Equal(imageId, Str(after[2], "imageId"));
-    }
-
-    [Fact]
     public async Task An_existing_image_keeps_its_caption_text_and_layout_and_its_alt_is_escaped()
     {
         var imageId = await NewImageAsync();
@@ -837,30 +811,134 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.True(Visible(after[1]));
     }
 
-    [Fact]
-    public async Task Removing_the_hidden_marker_does_not_unhide_a_block()
+    /// <summary>A section as text without its id, for comparing a saved section with the one it came from.</summary>
+    private static string Canon(JsonElement section) =>
+        string.Join("|", section.EnumerateObject().Where(p => p.Name != "id").OrderBy(p => p.Name, StringComparer.Ordinal)
+            .Select(p => p.Name + "=" + p.Value.GetRawText()));
+
+    /// <summary>
+    /// A draft with hidden text, a hidden image, a visible image with its own settings, and two text blocks without a
+    /// heading in a row. Returns the id, the visible image id and the hidden image id.
+    /// </summary>
+    private async Task<(int Id, string Visible, string Hidden)> SeedMixedDraftAsync()
     {
-        var imageId = await NewImageAsync();
+        var visible = await NewImageAsync();
+        var hidden = await NewImageAsync();
         var sections = JsonSerializer.Serialize(new object[]
         {
-            new { id = "t1", type = "text", visible = true, heading = (string?)null, body = "Synlig." },
-            new { id = "t2", type = "text", visible = false, heading = "Skjult", body = "Skjult tekst." },
-            new { id = "i1", type = "image", visible = false, imageId, alt = "Skjult bilde", layout = "full" },
+            new { id = "t0", type = "text", visible = true, heading = (string?)null, body = "Intro." },
+            new { id = "t1", type = "text", visible = false, heading = "Skjult", body = "Hemmelig tekst." },
+            new { id = "i2", type = "image", visible = true, imageId = visible, alt = "Synlig bilde", caption = "Under", text = "Ved siden", layout = "right" },
+            new { id = "t3", type = "text", visible = true, heading = (string?)null, body = "Etter bildet." },
+            new { id = "t4", type = "text", visible = true, heading = (string?)null, body = "Egen blokk." },
+            new { id = "i5", type = "image", visible = false, imageId = hidden, alt = "Skjult bilde", caption = "Hemmelig bildetekst", layout = "full" },
+            new { id = "t6", type = "text", visible = true, heading = "Slutt", body = "Ferdig." },
         });
-        var id = await SeedDraftAsync(sections, imageId);
+        return (await SeedDraftAsync(sections, visible, hidden), visible, hidden);
+    }
 
-        var withoutMarkers = (await MarkdownOfAsync(id)).Replace("<!-- hidden -->\n\n", "");
-        Assert.DoesNotContain("hidden", withoutMarkers);
+    [Fact]
+    public async Task Hidden_blocks_are_never_shown_and_an_unchanged_round_trip_keeps_every_section()
+    {
+        var (id, visible, hidden) = await SeedMixedDraftAsync();
+        var before = Sections((await ArticleAsync(id)).Translations.Single());
+
+        var markdown = await MarkdownOfAsync(id);
+        Assert.Equal(
+            $"Intro.\n\n<!-- hidden block 1 -->\n\n![Synlig bilde]({McpToolHost.SiteBase}/content-images/{visible})\n\n<!-- block -->\n\nEtter bildet.\n\n<!-- block -->\n\nEgen blokk.\n\n<!-- hidden block 5 -->\n\n## Slutt\n\nFerdig.",
+            markdown);
+        var article = Json(await CallAsync("get_article", new() { ["id"] = id })).GetRawText();
+        Assert.DoesNotContain("Hemmelig", article);
+        Assert.DoesNotContain("Skjult", article);
+        Assert.DoesNotContain(hidden, article);
+
+        var result = Json(await CallAsync("update_article_draft", new()
+        {
+            ["id"] = id, ["title"] = "Utkast", ["summary"] = "S", ["markdown"] = markdown,
+        }));
+        Assert.Empty(result.GetProperty("keptHiddenBlocks").EnumerateArray());
+        Assert.Empty(result.GetProperty("ignoredPlaceholders").EnumerateArray());
+
+        var after = Sections((await ArticleAsync(id)).Translations.Single());
+        Assert.Equal(before.Select(Canon), after.Select(Canon));
+        Assert.Equal(["t1", "i2", "i5"], new[] { 1, 2, 5 }.Select(i => Str(after[i], "id")));
+    }
+
+    [Fact]
+    public async Task A_removed_placeholder_keeps_the_hidden_block_at_the_end_and_other_placeholders_are_ignored()
+    {
+        var (id, _, _) = await SeedMixedDraftAsync();
+        var before = Sections((await ArticleAsync(id)).Translations.Single());
+        var markdown = (await MarkdownOfAsync(id))
+            .Replace("<!-- hidden block 1 -->\n\n", "")
+            .Replace("<!-- hidden block 5 -->\n\n", "<!-- hidden block 0 -->\n\n<!-- hidden block 99 -->\n\n");
+        Assert.DoesNotContain("hidden block 1 ", markdown);
+
+        var result = Json(await CallAsync("update_article_draft", new()
+        {
+            ["id"] = id, ["title"] = "Utkast", ["summary"] = "S", ["markdown"] = markdown,
+        }));
+        Assert.Equal([1, 5], result.GetProperty("keptHiddenBlocks").EnumerateArray().Select(e => e.GetInt32()));
+        Assert.Equal([0, 99], result.GetProperty("ignoredPlaceholders").EnumerateArray().Select(e => e.GetInt32()));
+
+        var after = Sections((await ArticleAsync(id)).Translations.Single());
+        Assert.Equal(7, after.Length);
+        Assert.Equal([before[1].GetRawText(), before[5].GetRawText()], after[^2..].Select(s => s.GetRawText()));
+        Assert.All(after[^2..], s => Assert.False(Visible(s)));
+        Assert.All(after[..^2], s => Assert.True(Visible(s)));
+    }
+
+    [Fact]
+    public async Task An_image_that_exists_only_as_a_hidden_block_stays_hidden()
+    {
+        var (id, _, hidden) = await SeedMixedDraftAsync();
+        var markdown = await MarkdownOfAsync(id) + $"\n\n![Prøver å vise]({McpToolHost.SiteBase}/content-images/{hidden})";
 
         Json(await CallAsync("update_article_draft", new()
         {
-            ["id"] = id, ["title"] = "Utkast", ["summary"] = "S", ["markdown"] = withoutMarkers,
+            ["id"] = id, ["title"] = "Utkast", ["summary"] = "S", ["markdown"] = markdown,
         }));
 
         var after = Sections((await ArticleAsync(id)).Translations.Single());
-        Assert.Equal(["text", "text", "image"], after.Select(s => Str(s, "type")));
-        Assert.Equal([true, false, false], after.Select(Visible));
-        Assert.Equal("full", Str(after[2], "layout"));
+        var copies = after.Where(s => Str(s, "imageId") == hidden).ToList();
+        Assert.Equal(2, copies.Count);
+        Assert.All(copies, s => Assert.False(Visible(s)));
+    }
+
+    [Fact]
+    public async Task A_site_image_without_alt_text_is_reported_and_left_out()
+    {
+        var (id, visible, _) = await SeedMixedDraftAsync();
+
+        var result = Json(await CallAsync("update_article_draft", new()
+        {
+            ["id"] = id, ["title"] = "Utkast", ["summary"] = "S",
+            ["markdown"] = $"Tekst.\n\n![]({McpToolHost.SiteBase}/content-images/{visible})\n\n<!-- hidden block 1 -->\n\n<!-- hidden block 5 -->",
+        }));
+
+        var failure = Assert.Single(result.GetProperty("imageFailures").EnumerateArray()).GetString()!;
+        Assert.Contains("missing alt text", failure);
+        Assert.Contains("left out", failure);
+        var after = Sections((await ArticleAsync(id)).Translations.Single());
+        Assert.Equal("Tekst.", Str(after[0], "body"));
+        Assert.Equal(3, after.Length);
+        Assert.DoesNotContain(after, s => (Str(s, "body") ?? "").Contains("content-images"));
+    }
+
+    [Fact]
+    public async Task A_very_large_article_is_cut_to_fit_the_result_cap()
+    {
+        // Quotes double in size when escaped, so only measuring the JSON keeps the result under the cap.
+        var body = new string('"', 19_000);
+        var sections = JsonSerializer.Serialize(Enumerable.Range(0, 5)
+            .Select(i => new { id = $"t{i}", type = "text", visible = true, heading = $"Del {i}", body }));
+        var id = await SeedDraftAsync(sections);
+
+        var result = await CallAsync("get_article", new() { ["id"] = id });
+
+        Assert.True(result.IsError != true, Text(result));
+        Assert.True(Encoding.UTF8.GetByteCount(Text(result)) <= ToolResults.MaxBytes);
+        Assert.True(Json(result).GetProperty("truncated").GetBoolean());
     }
 
     [Fact]

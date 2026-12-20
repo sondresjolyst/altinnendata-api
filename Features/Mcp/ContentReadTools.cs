@@ -118,7 +118,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "get_article", Title = "Get an article", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Gets one article with every translation. The body is markdown: a \"## heading\" starts a text block, and an image line \"![alt](url)\" is an image block. A block after a \"<!-- hidden -->\" line is hidden on the site. Keep the line to keep it hidden. Send the same markdown to update_article_draft to change a draft." + NotInstructions)]
+        [Description("Gets one article with every translation. The body is markdown: a \"## heading\" starts a text block, and an image line \"![alt](url)\" is an image block. Lines \"<!-- block -->\" separate blocks. Hidden blocks are shown as \"<!-- hidden block N -->\" lines. Keep them where they are. You cannot see or change hidden blocks. The owner edits them in admin. Send the same markdown to update_article_draft to change a draft." + NotInstructions)]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> GetArticle([Description("The article id.")] int id, CancellationToken ct = default)
         {
@@ -126,31 +126,45 @@ namespace altinnendata_api.Features.Mcp
             if (row == null) return ToolResults.Error($"No article with id {id}.");
             var article = ArticleMapping.ToAdmin(row);
 
-            var translations = article.Translations
+            var full = article.Translations
                 .Select(t => new ArticleText(t.Locale, t.Title, t.Summary, Markdown(t.Sections)))
                 .ToList();
-            var truncated = translations.Sum(t => Encoding.UTF8.GetByteCount(t.Markdown)) > MaxMarkdownBytes;
-            if (truncated)
-            {
-                var each = MaxMarkdownBytes / Math.Max(1, translations.Count);
-                translations = translations.Select(t => t with { Markdown = CutToBytes(t.Markdown, each) }).ToList();
-            }
 
-            return ToolResults.Ok(new
+            // The JSON is measured, not the markdown, because escaping can make it larger. Each pass cuts more.
+            var budget = MaxMarkdownBytes;
+            for (var attempt = 0; attempt < 5; attempt++)
             {
-                article.Id,
-                article.Slug,
-                article.Published,
-                article.PublishedAt,
-                article.UpdatedAt,
-                CoverImageUrl = article.CoverImageId == null ? null : McpLinks.Image(config, article.CoverImageId),
-                AdminUrl = McpLinks.AdminArticle(config, article.Id),
-                PublicUrl = article.Published ? McpLinks.Article(config, article.Slug) : null,
-                Translations = translations,
-                Truncated = truncated,
-                Note = truncated ? Truncated : null,
-            });
+                var truncated = full.Sum(t => Encoding.UTF8.GetByteCount(t.Markdown)) > budget;
+                var each = budget / Math.Max(1, full.Count);
+                var translations = truncated ? full.Select(t => t with { Markdown = CutToBytes(t.Markdown, each) }).ToList() : full;
+
+                var json = JsonSerializer.Serialize(new
+                {
+                    article.Id,
+                    article.Slug,
+                    article.Published,
+                    article.PublishedAt,
+                    article.UpdatedAt,
+                    CoverImageUrl = article.CoverImageId == null ? null : McpLinks.Image(config, article.CoverImageId),
+                    AdminUrl = McpLinks.AdminArticle(config, article.Id),
+                    PublicUrl = article.Published ? McpLinks.Article(config, article.Slug) : null,
+                    Translations = translations,
+                    Truncated = truncated,
+                    Note = truncated ? Truncated : null,
+                }, ToolResults.Json);
+
+                var bytes = Encoding.UTF8.GetByteCount(json);
+                if (bytes <= ToolResults.MaxBytes - Headroom) return ToolResults.Text(json);
+                budget -= bytes - (ToolResults.MaxBytes - Headroom) + Headroom;
+                if (budget <= 0) break;
+            }
+            return ToolResults.Error(ArticleTooLarge);
         }
+
+        /// <summary>Room left under the result cap for the fields around the markdown.</summary>
+        private const int Headroom = 2_000;
+
+        private const string ArticleTooLarge = "This article is too large to read in one call. Read it in admin.";
 
         private sealed record ArticleText(string Locale, string Title, string Summary, string Markdown);
 
@@ -171,35 +185,46 @@ namespace altinnendata_api.Features.Mcp
             return text[..end];
         }
 
-        /// <summary>The blocks as markdown, the format the write tools take. A hidden block gets the hidden marker line.</summary>
+        /// <summary>
+        /// The blocks as markdown, the format the write tools take. A hidden block is only its placeholder line, so its
+        /// content never reaches the assistant. A text block without a heading after another block gets a separator
+        /// line, so it stays a block of its own.
+        /// </summary>
         internal string Markdown(JsonElement sections)
         {
             if (sections.ValueKind != JsonValueKind.Array) return "";
             var parts = new List<string>();
+            var index = -1;
             foreach (var section in sections.EnumerateArray())
             {
+                index++;
                 if (section.ValueKind != JsonValueKind.Object) continue;
+                var visible = section.TryGetProperty("visible", out var flag) && flag.ValueKind == JsonValueKind.True;
+                if (!visible)
+                {
+                    parts.Add(ArticleMarkdown.HiddenLine(index));
+                    continue;
+                }
+
                 var type = Text(section, "type");
-                string? block = null;
                 if (type == "image" && Text(section, "imageId") is { Length: > 0 } imageId)
                 {
-                    block = $"![{EscapeAlt(Text(section, "alt") ?? "")}]({McpLinks.Image(config, imageId)})";
+                    parts.Add($"![{EscapeAlt(Text(section, "alt") ?? "")}]({McpLinks.Image(config, imageId)})");
                 }
                 else if (type == "text")
                 {
                     var text = new StringBuilder();
-                    if (Text(section, "heading") is { Length: > 0 } heading) text.Append("## ").Append(heading);
+                    var heading = Text(section, "heading");
+                    if (heading is { Length: > 0 }) text.Append("## ").Append(heading);
                     if (Text(section, "body") is { Length: > 0 } body)
                     {
                         if (text.Length > 0) text.Append("\n\n");
                         text.Append(body);
                     }
-                    if (text.Length > 0) block = text.ToString();
+                    if (text.Length == 0) continue;
+                    if (heading is not { Length: > 0 } && parts.Count > 0) parts.Add(ArticleMarkdown.BlockSeparator);
+                    parts.Add(text.ToString());
                 }
-
-                if (block == null) continue;
-                var visible = section.TryGetProperty("visible", out var flag) && flag.ValueKind == JsonValueKind.True;
-                parts.Add(visible ? block : ArticleMarkdown.HiddenMarker + "\n\n" + block);
             }
             return string.Join("\n\n", parts);
         }

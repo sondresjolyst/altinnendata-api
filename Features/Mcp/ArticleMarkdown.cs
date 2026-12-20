@@ -1,21 +1,22 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Markdig;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 
 namespace altinnendata_api.Features.Mcp
 {
-    /// <summary>One block of an article body. Either a <see cref="TextBlock"/> or an <see cref="ImageBlock"/>.</summary>
+    /// <summary>One block of an article body: a <see cref="TextBlock"/>, an <see cref="ImageBlock"/> or a <see cref="HiddenPlaceholder"/>.</summary>
     public abstract record MarkdownBlock;
 
-    /// <summary>
-    /// A text block. <c>Body</c> is the original markdown. <c>Heading</c> is the plain text of a leading <c>##</c> heading.
-    /// <c>Hidden</c> is set when a <c>&lt;!-- hidden --&gt;</c> line came right before it.
-    /// </summary>
-    public sealed record TextBlock(string? Heading, string Body, bool Hidden = false) : MarkdownBlock;
+    /// <summary>A text block. <c>Body</c> is the original markdown. <c>Heading</c> is the plain text of a leading <c>##</c> heading.</summary>
+    public sealed record TextBlock(string? Heading, string Body) : MarkdownBlock;
 
-    /// <summary>An image that stood alone in its paragraph. <c>Hidden</c> as on <see cref="TextBlock"/>.</summary>
-    public sealed record ImageBlock(string Url, string Alt, bool Hidden = false) : MarkdownBlock;
+    /// <summary>An image that stood alone in its paragraph.</summary>
+    public sealed record ImageBlock(string Url, string Alt) : MarkdownBlock;
+
+    /// <summary>A <c>&lt;!-- hidden block N --&gt;</c> line: the hidden block at index N of the stored sections goes here.</summary>
+    public sealed record HiddenPlaceholder(int Index) : MarkdownBlock;
 
     public sealed record MarkdownSplit(IReadOnlyList<MarkdownBlock> Blocks);
 
@@ -27,17 +28,23 @@ namespace altinnendata_api.Features.Mcp
     /// Reference-style images and paragraphs with several image lines stay text. Image titles are dropped.
     /// Heading text keeps literals, code and autolink addresses, and drops inline HTML tags.
     /// Text bodies are slices of the input from one split point to the next, trimmed at the end.
-    /// A top-level line that is exactly <see cref="HiddenMarker"/> is a split point. It is left out of the text and
-    /// marks the next block as hidden.
+    /// Two top-level comment lines are split points and are left out of the text: <see cref="BlockSeparator"/>, which
+    /// only ends the block before it, and <c>&lt;!-- hidden block N --&gt;</c>, which becomes a <see cref="HiddenPlaceholder"/>.
     /// </summary>
-    public static class ArticleMarkdown
+    public static partial class ArticleMarkdown
     {
         private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
             .UsePreciseSourceLocation()
             .Build();
 
-        /// <summary>The line before a block that is hidden on the site.</summary>
-        public const string HiddenMarker = "<!-- hidden -->";
+        /// <summary>The line between two blocks that markdown alone would join, such as two text blocks without a heading.</summary>
+        public const string BlockSeparator = "<!-- block -->";
+
+        /// <summary>The line that stands for hidden block <paramref name="index"/>.</summary>
+        public static string HiddenLine(int index) => $"<!-- hidden block {index} -->";
+
+        [GeneratedRegex(@"^<!-- hidden block (\d{1,4}) -->$")]
+        private static partial Regex HiddenPattern();
 
         public static MarkdownSplit Split(string markdown)
         {
@@ -48,41 +55,34 @@ namespace altinnendata_api.Features.Mcp
             string? heading = null;
             var hasHeading = false;
             var bodyStart = -1;
-            var pendingHidden = false;
-            var textHidden = false;
 
             void Flush(int end)
             {
                 if (hasHeading || bodyStart >= 0)
                 {
                     var body = bodyStart >= 0 && end > bodyStart ? markdown[bodyStart..end].TrimEnd() : "";
-                    blocks.Add(new TextBlock(heading, body, textHidden));
+                    blocks.Add(new TextBlock(heading, body));
                 }
                 heading = null;
                 hasHeading = false;
                 bodyStart = -1;
-                textHidden = false;
-            }
-
-            // The marker applies to the block that starts next.
-            bool TakeHidden()
-            {
-                var hidden = pendingHidden;
-                pendingHidden = false;
-                return hidden;
             }
 
             foreach (var block in InSourceOrder(document))
             {
-                if (block is HtmlBlock html && IsHiddenMarker(markdown, html))
+                var comment = block is HtmlBlock html ? Line(markdown, html) : null;
+                if (comment == BlockSeparator)
                 {
-                    Flush(html.Span.Start);
-                    pendingHidden = true;
+                    Flush(block.Span.Start);
+                }
+                else if (comment != null && HiddenPattern().Match(comment) is { Success: true } hidden)
+                {
+                    Flush(block.Span.Start);
+                    blocks.Add(new HiddenPlaceholder(int.Parse(hidden.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)));
                 }
                 else if (block is HeadingBlock { Level: 2 } h)
                 {
                     Flush(h.Span.Start);
-                    textHidden = TakeHidden();
                     var text = h.Inline is null ? "" : PlainText(h.Inline).Trim();
                     heading = text.Length == 0 ? null : text;
                     hasHeading = true;
@@ -90,15 +90,11 @@ namespace altinnendata_api.Features.Mcp
                 else if (block is ParagraphBlock p && StandaloneImage(p) is { } image)
                 {
                     Flush(p.Span.Start);
-                    blocks.Add(image with { Hidden = TakeHidden() });
+                    blocks.Add(image);
                 }
                 else
                 {
-                    if (bodyStart < 0)
-                    {
-                        bodyStart = block.Span.Start;
-                        if (!hasHeading) textHidden = TakeHidden();
-                    }
+                    if (bodyStart < 0) bodyStart = block.Span.Start;
                 }
             }
             Flush(markdown.Length);
@@ -106,9 +102,11 @@ namespace altinnendata_api.Features.Mcp
             return new MarkdownSplit(blocks);
         }
 
-        private static bool IsHiddenMarker(string markdown, HtmlBlock html) =>
+        /// <summary>The trimmed source of an HTML block.</summary>
+        private static string? Line(string markdown, HtmlBlock html) =>
             html.Span.Start >= 0 && html.Span.End < markdown.Length
-            && markdown.AsSpan(html.Span.Start, html.Span.Length).Trim().SequenceEqual(HiddenMarker);
+                ? markdown.Substring(html.Span.Start, html.Span.Length).Trim()
+                : null;
 
         /// <summary>
         /// Markdig moves link reference definitions into a group at the end of the document.

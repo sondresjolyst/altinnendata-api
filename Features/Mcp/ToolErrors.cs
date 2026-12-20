@@ -30,6 +30,9 @@ namespace altinnendata_api.Features.Mcp
             return new() { Content = [new TextContentBlock { Text = json }] };
         }
 
+        /// <summary>A result whose JSON the caller already made and measured.</summary>
+        public static CallToolResult Text(string json) => new() { Content = [new TextContentBlock { Text = json }] };
+
         public static CallToolResult Error(string text) =>
             new() { IsError = true, Content = [new TextContentBlock { Text = text }] };
     }
