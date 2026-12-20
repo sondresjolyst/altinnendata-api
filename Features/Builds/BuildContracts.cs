@@ -143,6 +143,13 @@ namespace altinnendata_api.Features.Builds
 
     public abstract class BuildValidator<T> : AbstractValidator<T> where T : CreateBuildDto
     {
+        /// <summary>
+        /// True for an availability name in any case. A number or a comma list is refused, which
+        /// <see cref="Enum.TryParse{TEnum}(string?, bool, out TEnum)"/> would accept.
+        /// </summary>
+        public static bool IsAvailabilityName(string? value) =>
+            value != null && Enum.GetNames<Models.BuildAvailability>().Contains(value, StringComparer.OrdinalIgnoreCase);
+
         protected BuildValidator()
         {
             RuleFor(x => x.Category).MaximumLength(60);
@@ -161,7 +168,7 @@ namespace altinnendata_api.Features.Builds
                 .WithMessage("The sale date cannot be in the future.");
 
             RuleFor(x => x.Availability)
-                .Must(a => Enum.TryParse<Models.BuildAvailability>(a, ignoreCase: true, out _))
+                .Must(IsAvailabilityName)
                 .WithMessage("Availability must be Available, Reserved or Sold.");
 
             RuleFor(x => x.Translations)

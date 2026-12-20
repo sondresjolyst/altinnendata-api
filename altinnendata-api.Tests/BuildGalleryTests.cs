@@ -26,7 +26,7 @@ public class BuildGalleryTests : TestBase
         db.ContentImages.AddRange(Image("a"), Image("b"), Image("c"));
         await db.SaveChangesAsync();
 
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("c", "a", "b"), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("c", "a", "b"), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal(["c", "a", "b"], created.Value!.ImageIds);
     }
@@ -38,7 +38,7 @@ public class BuildGalleryTests : TestBase
         db.ContentImages.Add(Image("a"));
         await db.SaveChangesAsync();
 
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "a"), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "a"), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal(["a"], created.Value!.ImageIds);
     }
@@ -49,7 +49,7 @@ public class BuildGalleryTests : TestBase
         await using var db = CreateDbContext();
         db.ContentImages.AddRange(Image("a"), Image("b"));
         await db.SaveChangesAsync();
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a"), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a"), CreateBuildService(db), AdminUser, default));
 
         var dto = new UpdateBuildDto
         {
@@ -57,7 +57,7 @@ public class BuildGalleryTests : TestBase
             Translations = [new BuildTranslationInput { Locale = "no", Title = "Gaming-PC" }],
             ImageIds = ["b"],
         };
-        var ok = Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, db, CreateImageService(db), default));
+        var ok = Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, CreateBuildService(db), AdminUser, default));
 
         Assert.Equal(["b"], ok.Value!.ImageIds);
         Assert.Equal(1, await db.PcBuildImages.CountAsync());
@@ -70,7 +70,7 @@ public class BuildGalleryTests : TestBase
         db.ContentImages.AddRange(Image("a"), Image("b"));
         await db.SaveChangesAsync();
 
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("b", "a"), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("b", "a"), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal("b", created.Value!.CoverImageId);
 
@@ -80,12 +80,12 @@ public class BuildGalleryTests : TestBase
     }
 
     [Fact]
-    public async Task Update_DeletesAnImageDroppedFromTheGallery()
+    public async Task Update_KeepsADroppedImageWhileAVersionUsesIt()
     {
         await using var db = CreateDbContext();
         db.ContentImages.AddRange(Image("a"), Image("b"));
         await db.SaveChangesAsync();
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), CreateBuildService(db), AdminUser, default));
 
         var dto = new UpdateBuildDto
         {
@@ -93,10 +93,10 @@ public class BuildGalleryTests : TestBase
             Translations = [new BuildTranslationInput { Locale = "no", Title = "Gaming-PC" }],
             ImageIds = ["a"],
         };
-        Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, db, CreateImageService(db), default));
+        var ok = Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, CreateBuildService(db), AdminUser, default));
 
-        Assert.Null(await db.ContentImages.FindAsync("b"));
-        Assert.NotNull(await db.ContentImages.FindAsync("a"));
+        Assert.Equal(["a"], ok.Value!.ImageIds);
+        Assert.NotNull(await db.ContentImages.FindAsync("b"));
     }
 
     [Fact]
@@ -105,8 +105,8 @@ public class BuildGalleryTests : TestBase
         await using var db = CreateDbContext();
         db.ContentImages.AddRange(Image("a"), Image("b"));
         await db.SaveChangesAsync();
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), db, default));
-        Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("b"), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), CreateBuildService(db), AdminUser, default));
+        Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("b"), CreateBuildService(db), AdminUser, default));
 
         var dto = new UpdateBuildDto
         {
@@ -114,7 +114,7 @@ public class BuildGalleryTests : TestBase
             Translations = [new BuildTranslationInput { Locale = "no", Title = "Gaming-PC" }],
             ImageIds = ["a"],
         };
-        Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, db, CreateImageService(db), default));
+        Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, CreateBuildService(db), AdminUser, default));
 
         Assert.NotNull(await db.ContentImages.FindAsync("b"));
     }
@@ -125,10 +125,10 @@ public class BuildGalleryTests : TestBase
         await using var db = CreateDbContext();
         db.ContentImages.AddRange(Image("a"), Image("b"));
         await db.SaveChangesAsync();
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), db, default));
-        Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("b"), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), CreateBuildService(db), AdminUser, default));
+        Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("b"), CreateBuildService(db), AdminUser, default));
 
-        Assert.IsType<NoContent>(await BuildCommands.Delete(created.Value!.Id, db, CreateImageService(db), default));
+        Assert.IsType<NoContent>(await BuildCommands.Delete(created.Value!.Id, CreateBuildService(db), AdminUser, default));
 
         Assert.Null(await db.ContentImages.FindAsync("a"));
         Assert.NotNull(await db.ContentImages.FindAsync("b"));

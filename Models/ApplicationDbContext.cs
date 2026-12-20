@@ -30,6 +30,8 @@ namespace altinnendata_api.Models
         public DbSet<ArticleImage> ArticleImages { get; set; }
         public DbSet<ContentVersion> ContentVersions { get; set; }
         public DbSet<ContentVersionImage> ContentVersionImages { get; set; }
+        public DbSet<BuildSuggestion> BuildSuggestions { get; set; }
+        public DbSet<BuildSuggestionImage> BuildSuggestionImages { get; set; }
         public DbSet<ArticleSlugRedirect> ArticleSlugRedirects { get; set; }
         public DbSet<FaqItem> FaqItems { get; set; }
         public DbSet<FaqItemTranslation> FaqItemTranslations { get; set; }
@@ -318,6 +320,39 @@ namespace altinnendata_api.Models
             // Restrict: an image a kept version holds cannot be deleted directly. It goes when pruning drops the last
             // version that holds it, through the orphan cleanup.
             modelBuilder.Entity<ContentVersionImage>()
+                .HasOne(i => i.ContentImage)
+                .WithMany()
+                .HasForeignKey(i => i.ContentImageId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<BuildSuggestion>()
+                .HasOne(s => s.PcBuild)
+                .WithMany(b => b.Suggestions)
+                .HasForeignKey(s => s.PcBuildId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<BuildSuggestion>()
+                .Property(s => s.Snapshot)
+                .HasColumnType("jsonb");
+
+            modelBuilder.Entity<BuildSuggestion>()
+                .HasIndex(s => new { s.Status, s.CreatedAt });
+
+            modelBuilder.Entity<BuildSuggestion>()
+                .HasIndex(s => new { s.Status, s.DecidedAt });
+
+            modelBuilder.Entity<BuildSuggestionImage>()
+                .HasKey(i => new { i.BuildSuggestionId, i.ContentImageId });
+
+            modelBuilder.Entity<BuildSuggestionImage>()
+                .HasOne(i => i.BuildSuggestion)
+                .WithMany(s => s.Images)
+                .HasForeignKey(i => i.BuildSuggestionId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            // Restrict, like a version image: an image a kept suggestion holds cannot be deleted directly. It can go
+            // through the orphan cleanup only after the last suggestion that holds it is removed.
+            modelBuilder.Entity<BuildSuggestionImage>()
                 .HasOne(i => i.ContentImage)
                 .WithMany()
                 .HasForeignKey(i => i.ContentImageId)

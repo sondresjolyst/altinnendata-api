@@ -151,7 +151,7 @@ public class PartTranslationTests : TestBase
                     Translations = [new PartTranslationDto("en", "Water cooling 240 mm", "With RGB fans")]
                 }
             ]
-        }, db, default));
+        }, CreateBuildService(db), AdminUser, default));
 
         var line = Assert.Single(created.Value!.Components);
         Assert.Equal("Vannkjøling 240 mm", line.Name);

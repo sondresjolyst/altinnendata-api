@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using altinnendata_api.Features.Articles;
+using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Faq;
 using altinnendata_api.Models;
@@ -207,6 +208,46 @@ public class ContentVersionEndpointTests(PostgresDatabase postgres) : TestBase
         var dangling = articles.EnumerateArray().First(i => i.GetProperty("entityId").GetInt32() == 987654);
         Assert.Equal(JsonValueKind.Null, dangling.GetProperty("title").ValueKind);
         Assert.Contains(articles.EnumerateArray(), i => i.GetProperty("entityId").GetInt32() == article.Id && i.GetProperty("title").GetString() == "Slettes ikke");
+    }
+
+    [Fact]
+    public async Task Build_versions_list_restore_and_show_in_the_changes()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = CreateBuildService(db);
+        var build = Ok(await service.CreateAsync(new CreateBuildDto { Translations = [new BuildTranslationInput { Locale = "no", Title = "Første PC" }] }, Admin, Ct));
+        Ok(await service.UpdateAsync(build.Id, _ => new CreateBuildDto { Translations = [new BuildTranslationInput { Locale = "no", Title = "Andre PC" }] },
+            null, Admin, BuildWriteRule.Any, null, Ct));
+
+        var list = Serialize(await ContentVersionEndpoints.ListVersions(ContentEntityTypes.Build, build.Id, db, Ct));
+        var restored = Assert.IsType<Ok<BuildAdminDto>>(await ContentVersionEndpoints.RestoreBuild(build.Id, 1, CreateBuildService(db), AdminUser, Ct));
+        var changes = Serialize(await ContentVersionEndpoints.ListChanges(ContentEntityTypes.Build, 50, db, Ct));
+
+        Assert.Equal([2, 1], list.EnumerateArray().Select(v => v.GetProperty("number").GetInt32()));
+        Assert.Equal("Første PC", restored.Value!.Translations.Single().Title);
+        Assert.All(changes.EnumerateArray(), c => Assert.Equal(("build", "Første PC"), (c.GetProperty("entityType").GetString(), c.GetProperty("title").GetString())));
+        Assert.IsType<NotFound>(await ContentVersionEndpoints.ListVersions(ContentEntityTypes.Build, 999999, db, Ct));
+    }
+
+    [Fact]
+    public async Task Build_restore_with_a_stale_updated_at_is_409_build_changed_and_restores_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = CreateBuildService(db);
+        var build = Ok(await service.CreateAsync(new CreateBuildDto { Translations = [new BuildTranslationInput { Locale = "no", Title = "Første PC" }] }, Admin, Ct));
+        var updated = Ok(await service.UpdateAsync(build.Id, _ => new CreateBuildDto { Translations = [new BuildTranslationInput { Locale = "no", Title = "Andre PC" }] },
+            null, Admin, BuildWriteRule.Any, null, Ct));
+
+        var stale = await ContentVersionEndpoints.RestoreBuild(build.Id, 1, CreateBuildService(db), AdminUser, Ct, build.UpdatedAt);
+
+        var problem = Assert.IsType<ProblemHttpResult>(stale);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Equal("buildChanged", problem.ProblemDetails.Extensions["code"]);
+        Assert.Equal(2, Serialize(await ContentVersionEndpoints.ListVersions(ContentEntityTypes.Build, build.Id, db, Ct)).GetArrayLength());
+
+        var restored = Assert.IsType<Ok<BuildAdminDto>>(
+            await ContentVersionEndpoints.RestoreBuild(build.Id, 1, CreateBuildService(db), AdminUser, Ct, updated.UpdatedAt));
+        Assert.Equal("Første PC", restored.Value!.Translations.Single().Title);
     }
 
     [Fact]

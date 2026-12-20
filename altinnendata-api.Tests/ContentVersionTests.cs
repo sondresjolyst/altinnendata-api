@@ -178,6 +178,32 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task AnImageOnlyAPendingSuggestionUses_SurvivesDeleteOrphans()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var held = await NewImageAsync(db);
+        var loose = await NewImageAsync(db);
+        db.PcBuilds.Add(new PcBuild
+        {
+            Slug = $"forslag-{Guid.NewGuid():N}",
+            Suggestions =
+            [
+                new BuildSuggestion
+                {
+                    Snapshot = "{}", Reason = "Nytt bilde", ClientName = "Claude",
+                    Images = [new BuildSuggestionImage { ContentImageId = held }]
+                }
+            ]
+        });
+        await db.SaveChangesAsync(Ct);
+
+        await CreateImageService(db).DeleteOrphansAsync([held, loose], Ct);
+
+        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == held, Ct));
+        Assert.False(await db.ContentImages.AnyAsync(i => i.Id == loose, Ct));
+    }
+
+    [Fact]
     public async Task AFailedImageCleanup_IsLogged_NotThrown()
     {
         await using var db = await postgres.NewContextAsync();

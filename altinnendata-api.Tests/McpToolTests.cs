@@ -18,6 +18,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using altinnendata_api.Features.Articles;
+using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Mcp;
 using altinnendata_api.Models;
@@ -144,6 +145,9 @@ public sealed class McpToolHost(PostgresDatabase postgres) : IAsyncLifetime
                 ["RateLimiting:Rules:11:Limit"] = "100000",
                 ["RateLimiting:Rules:12:Limit"] = "100000",
                 ["RateLimiting:Rules:13:Limit"] = "100000",
+                ["RateLimiting:Rules:14:Limit"] = "100000",
+                ["RateLimiting:Rules:15:Limit"] = "100000",
+                ["RateLimiting:Rules:16:Limit"] = "100000",
             }));
             builder.ConfigureServices(services =>
             {
@@ -227,10 +231,12 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     private const string Published = "This item is published. Unpublish it in admin first, or edit it there.";
 
     private static readonly string[] ReadTools =
-        ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions"];
+        ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions", "list_build_suggestions"];
 
     private static readonly string[] WriteTools =
-        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item"];
+        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change", "add_manufacturer", "add_catalog_part"];
+
+    private static readonly string[] CatalogTools = ["add_manufacturer", "add_catalog_part"];
 
     private static string Text(CallToolResult result) =>
         string.Join("\n", result.Content.OfType<TextContentBlock>().Select(t => t.Text));
@@ -340,6 +346,8 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var tools = await client.ListToolsAsync(cancellationToken: Ct);
 
         Assert.Equal(ReadTools.Concat(WriteTools).Order(), tools.Select(t => t.Name).Order());
+        // get_build names its part list parts, and the write tools take it as components.
+        Assert.Contains("Parts map to the components input of the write tools.", tools.Single(t => t.Name == "get_build").Description);
         var create = tools.Single(t => t.Name == "create_article_draft").ProtocolTool.InputSchema.GetProperty("properties");
         Assert.Equal(
             ["coverImageUrl", "markdown", "markdownEn", "slug", "summary", "summaryEn", "title", "titleEn"],
@@ -358,7 +366,8 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
                 Assert.False(annotations.ReadOnlyHint ?? false, tool.Name);
                 Assert.False(annotations.DestructiveHint, tool.Name);
                 Assert.False(annotations.IdempotentHint, tool.Name);
-                Assert.Contains("never published", tool.Description, StringComparison.OrdinalIgnoreCase);
+                if (!CatalogTools.Contains(tool.Name))
+                    Assert.Contains("never published", tool.Description, StringComparison.OrdinalIgnoreCase);
             }
 
             Assert.DoesNotContain("publish", tool.Name, StringComparison.OrdinalIgnoreCase);
@@ -791,16 +800,16 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var publicOnly = Items(await CallAsync("list_builds", new() { ["includeUnpublished"] = false }));
         Assert.DoesNotContain(publicOnly.EnumerateArray(), b => b.GetProperty("id").GetInt32() == draftId);
 
-        var detail = Json(await CallAsync("get_build", new() { ["id"] = buildId }));
+        var detailResult = await CallAsync("get_build", new() { ["id"] = buildId });
+        var detail = Json(detailResult);
         var parts = detail.GetProperty("parts").EnumerateArray().ToList();
         Assert.Equal(2, parts.Count);
         Assert.Equal("Brukt", parts[0].GetProperty("condition").GetString());
         Assert.False(string.IsNullOrEmpty(parts[0].GetProperty("category").GetString()));
         Assert.Equal("Eget kabinett", parts[1].GetProperty("name").GetString());
         Assert.Equal("Lang tekst.", detail.GetProperty("translations")[0].GetProperty("description").GetString());
-        var raw = detail.GetRawText() + builds.GetRawText();
-        Assert.DoesNotContain("held", raw, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("order", raw, StringComparison.OrdinalIgnoreCase);
+        var raw = Text(detailResult) + builds.GetRawText();
+        Assert.DoesNotMatch(@"(?i)held|(?<!sort)order", raw);
 
         Assert.True((await CallAsync("get_build", new() { ["id"] = 999999 })).IsError);
 
@@ -816,6 +825,162 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal("Brukt", listedCondition.GetProperty("name").GetString());
         Assert.Equal("Used", listedCondition.GetProperty("nameEn").GetString());
     }
+
+    [Fact]
+    public async Task Get_build_returns_every_editable_field_with_ids_and_updated_at()
+    {
+        var imageA = await NewImageAsync();
+        var imageB = await NewImageAsync();
+        int buildId, publishedId, partId, conditionId, categoryId;
+        // Sub-millisecond ticks, so the check shows get_build gives the millisecond the save compares at.
+        var seededUpdatedAt = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc).AddTicks(1_234_567);
+        await using (var db = host.NewDb())
+        {
+            var category = await db.ComponentCategories.OrderBy(c => c.SortOrder).FirstAsync(Ct);
+            var condition = new ComponentCondition
+            {
+                Key = $"brukt-{Guid.NewGuid():N}"[..20],
+                Translations = [new() { Locale = "no", Name = "Brukt" }],
+            };
+            var part = new ComponentPart { CategoryId = category.Id, Name = "Ryzen 5 5600", Details = "6 kjerner" };
+            db.ComponentParts.Add(part);
+            db.ComponentConditions.Add(condition);
+            await db.SaveChangesAsync(Ct);
+            var build = new PcBuild
+            {
+                Slug = $"bygg-{Guid.NewGuid():N}", Published = false, PriceNok = 9000, Category = "gaming", SortOrder = 4,
+                UpdatedAt = seededUpdatedAt,
+                BuiltOn = new DateOnly(2026, 1, 2), FinnUrl = "https://www.finn.no/1", Availability = BuildAvailability.Available,
+                Translations =
+                [
+                    new PcBuildTranslation { Locale = "no", Title = "Norsk", Summary = "S", Description = "D" },
+                    new PcBuildTranslation { Locale = "en", Title = "English" },
+                ],
+                Components =
+                [
+                    new PcBuildComponent
+                    {
+                        ComponentPartId = part.Id, ComponentConditionId = condition.Id, SortOrder = 0,
+                        Translations = [new PcBuildComponentTranslation { Locale = "en", Name = "CPU", Details = "Fast" }],
+                    },
+                ],
+                Images =
+                [
+                    new PcBuildImage { ContentImageId = imageB, SortOrder = 1 },
+                    new PcBuildImage { ContentImageId = imageA, SortOrder = 0 },
+                ],
+            };
+            var published = new PcBuild
+            {
+                Slug = $"publisert-{Guid.NewGuid():N}", Published = true,
+                Translations = [new PcBuildTranslation { Locale = "no", Title = "Publisert" }],
+            };
+            db.PcBuilds.AddRange(build, published);
+            await db.SaveChangesAsync(Ct);
+            buildId = build.Id;
+            publishedId = published.Id;
+            partId = part.Id;
+            conditionId = condition.Id;
+            categoryId = category.Id;
+        }
+
+        DateTime stored;
+        await using (var db = host.NewDb())
+            stored = (await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == buildId, Ct)).UpdatedAt.ToUniversalTime();
+        Assert.NotEqual(0, stored.Ticks % TimeSpan.TicksPerMillisecond);
+
+        var detail = Json(await CallAsync("get_build", new() { ["id"] = buildId }));
+        var readBack = DateTime.Parse(detail.GetProperty("updatedAt").GetString()!, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(DateTimeKind.Utc, readBack.Kind);
+        Assert.Equal(stored.Ticks / TimeSpan.TicksPerMillisecond, readBack.Ticks / TimeSpan.TicksPerMillisecond);
+        Assert.Equal(0, readBack.Ticks % TimeSpan.TicksPerMillisecond);
+        Assert.Equal("gaming", detail.GetProperty("category").GetString());
+        Assert.Equal(9000, detail.GetProperty("priceNok").GetInt32());
+        Assert.Equal("2026-01-02", detail.GetProperty("builtOn").GetString());
+        Assert.Equal("https://www.finn.no/1", detail.GetProperty("finnUrl").GetString());
+        Assert.Equal("Available", detail.GetProperty("availability").GetString());
+        Assert.False(detail.GetProperty("published").GetBoolean());
+        Assert.Equal(4, detail.GetProperty("sortOrder").GetInt32());
+        Assert.True(detail.GetProperty("isDraft").GetBoolean());
+        Assert.False(Json(await CallAsync("get_build", new() { ["id"] = publishedId })).GetProperty("isDraft").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, detail.GetProperty("buildClassId").ValueKind);
+        Assert.Equal(["no", "en"], detail.GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("locale").GetString()));
+
+        var firstPart = detail.GetProperty("parts")[0];
+        Assert.Equal(partId, firstPart.GetProperty("componentPartId").GetInt32());
+        Assert.Equal(conditionId, firstPart.GetProperty("componentConditionId").GetInt32());
+        Assert.Equal(JsonValueKind.Null, firstPart.GetProperty("componentCategoryId").ValueKind);
+        Assert.Equal("CPU", firstPart.GetProperty("translations")[0].GetProperty("name").GetString());
+        Assert.Equal("Fast", firstPart.GetProperty("translations")[0].GetProperty("details").GetString());
+        Assert.Equal(JsonValueKind.Null, firstPart.GetProperty("name").ValueKind);
+        Assert.Equal("Ryzen 5 5600", firstPart.GetProperty("displayName").GetString());
+        Assert.Equal("6 kjerner", firstPart.GetProperty("displayDetails").GetString());
+        Assert.True(categoryId > 0);
+
+        var images = detail.GetProperty("images").EnumerateArray().ToList();
+        Assert.Equal([imageA, imageB], images.Select(i => i.GetProperty("id").GetString()));
+        Assert.EndsWith("/content-images/" + imageA, images[0].GetProperty("url").GetString());
+    }
+
+    [Fact]
+    public async Task Get_build_parts_round_trip_to_the_build_snapshot_input()
+    {
+        int buildId;
+        await using (var db = host.NewDb())
+        {
+            var category = await db.ComponentCategories.OrderBy(c => c.SortOrder).FirstAsync(Ct);
+            var condition = new ComponentCondition { Key = $"brukt-{Guid.NewGuid():N}"[..20] };
+            var catalogPart = new ComponentPart { CategoryId = category.Id, Name = "Ryzen 5 5600", Details = "6 kjerner" };
+            db.ComponentParts.Add(catalogPart);
+            db.ComponentConditions.Add(condition);
+            await db.SaveChangesAsync(Ct);
+            var build = new PcBuild
+            {
+                Slug = $"bygg-{Guid.NewGuid():N}",
+                Translations = [new PcBuildTranslation { Locale = "no", Title = "Rund tur" }],
+                Components =
+                [
+                    new PcBuildComponent
+                    {
+                        ComponentPartId = catalogPart.Id, ComponentConditionId = condition.Id, SortOrder = 0,
+                        Translations = [new PcBuildComponentTranslation { Locale = "en", Name = "CPU", Details = "Fast" }],
+                    },
+                    new PcBuildComponent { Name = "Eget kabinett", Details = "Svart", ComponentCategoryId = category.Id, SortOrder = 1 },
+                ],
+            };
+            db.PcBuilds.Add(build);
+            await db.SaveChangesAsync(Ct);
+            buildId = build.Id;
+        }
+
+        List<BuildComponentInput> expected;
+        await using (var db = host.NewDb())
+        {
+            var build = await db.PcBuilds.Include(b => b.Translations).Include(b => b.Images)
+                .Include(b => b.Components).ThenInclude(c => c.Translations).SingleAsync(b => b.Id == buildId, Ct);
+            expected = BuildSnapshot.From(build).ToInput().Components;
+        }
+
+        var parts = Json(await CallAsync("get_build", new() { ["id"] = buildId })).GetProperty("parts").EnumerateArray().ToList();
+        Assert.Equal(expected.Count, parts.Count);
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var got = parts[i];
+            var want = expected[i];
+            Assert.Equal(want.ComponentPartId, GetInt32OrNull(got.GetProperty("componentPartId")));
+            Assert.Equal(want.ComponentCategoryId, GetInt32OrNull(got.GetProperty("componentCategoryId")));
+            Assert.Equal(want.ComponentConditionId, GetInt32OrNull(got.GetProperty("componentConditionId")));
+            Assert.Equal(want.Name, got.GetProperty("name").GetString());
+            Assert.Equal(want.Details, got.GetProperty("details").GetString());
+            Assert.Equal(want.SortOrder, got.GetProperty("sortOrder").GetInt32());
+            Assert.Equal(want.Translations!.Select(t => (t.Locale, t.Name, t.Details)),
+                got.GetProperty("translations").EnumerateArray()
+                    .Select(t => (t.GetProperty("locale").GetString()!, t.GetProperty("name").GetString(), t.GetProperty("details").GetString())));
+        }
+    }
+
+    private static int? GetInt32OrNull(JsonElement e) => e.ValueKind == JsonValueKind.Null ? null : e.GetInt32();
 
     [Fact]
     public async Task An_existing_image_keeps_its_caption_text_and_layout_and_its_alt_is_escaped()

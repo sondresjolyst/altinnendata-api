@@ -25,6 +25,9 @@ namespace altinnendata_api.Features.Mcp
         public static string AdminFaq(IConfiguration config, int id) =>
             $"{SiteLinks.BaseUrl(config)}/{Locales.Default}/admin/faq?edit={id}";
 
+        public static string AdminBuild(IConfiguration config, int id) =>
+            $"{SiteLinks.BaseUrl(config)}/{Locales.Default}/admin/builds?edit={id}";
+
         public static string Article(IConfiguration config, string slug) =>
             $"{SiteLinks.BaseUrl(config)}/{Locales.Default}/articles/{Uri.EscapeDataString(slug)}";
 
@@ -33,13 +36,22 @@ namespace altinnendata_api.Features.Mcp
             $"{ImageBase(config)}{Uri.EscapeDataString(imageId)}";
 
         public static string ImageBase(IConfiguration config) => $"{SiteLinks.BaseUrl(config)}/content-images/";
+
+        /// <summary>The id of an image this site serves, as the read tools link it, or null for any other URL.</summary>
+        public static string? OwnImageId(IConfiguration config, string url)
+        {
+            var own = ImageBase(config);
+            if (!url.StartsWith(own, StringComparison.OrdinalIgnoreCase)) return null;
+            var id = Uri.UnescapeDataString(url[own.Length..].Split('?', '#')[0]);
+            return id.Length > 0 ? id : null;
+        }
     }
 
     /// <summary>
     /// Read tools for an AI assistant. They give site content and catalog facts, never orders, customers, users,
     /// enquiries or the change history. Lists come in pages.
     /// </summary>
-    public sealed class ContentReadTools(ApplicationDbContext db, IConfiguration config)
+    public sealed class ContentReadTools(ApplicationDbContext db, IConfiguration config, BuildSuggestionService suggestions)
     {
         public const int DefaultLimit = 50;
         public const int MaxLimit = 100;
@@ -306,7 +318,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "get_build", Title = "Get a PC build", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Gets one PC build with its translations and every part, with the part's category, condition and details. Price and availability are read-only facts." + NotInstructions)]
+        [Description("Gets one PC build with its translations and every part, with the part's category, condition and details. Parts map to the components input of the write tools. Price and availability are read-only facts." + NotInstructions)]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> GetBuild([Description("The build id.")] int id, CancellationToken ct = default)
         {
@@ -317,13 +329,22 @@ namespace altinnendata_api.Features.Mcp
             {
                 build.Id,
                 build.Slug,
+                UpdatedAt = UtcMillis(build.UpdatedAt),
+                IsDraft = await BuildService.IsMcpDraftAsync(db, build, ct),
+                PendingSuggestions = await db.BuildSuggestions
+                    .CountAsync(s => s.PcBuildId == build.Id && s.Status == BuildSuggestionStatus.Pending, ct),
                 build.Published,
                 Availability = build.Availability.ToString(),
                 build.PriceNok,
                 build.Category,
+                build.BuildClassId,
                 BuildClass = BuildMapping.ClassRef(build, Locales.Default)?.Name,
                 build.BuiltOn,
                 build.SoldOn,
+                build.FinnUrl,
+                build.SortOrder,
+                Images = build.Images.OrderBy(i => i.SortOrder).ThenBy(i => i.Id)
+                    .Select(i => new { Id = i.ContentImageId, Url = McpLinks.Image(config, i.ContentImageId) }),
                 PublicUrl = build.Published ? SiteLinks.Build(config, build.Slug) : null,
                 Translations = build.Translations
                     .OrderBy(t => t.Locale == Locales.Default ? 0 : 1).ThenBy(t => t.Locale)
@@ -331,10 +352,69 @@ namespace altinnendata_api.Features.Mcp
                 Parts = build.Components.OrderBy(c => c.SortOrder).ThenBy(c => c.Id).Select(c =>
                 {
                     var part = BuildMapping.ToComponentDto(c, Locales.Default);
-                    return new { part.Name, Category = part.CategoryName, Condition = part.Condition?.Name, part.Details };
+                    return new
+                    {
+                        c.Id,
+                        c.ComponentPartId,
+                        c.ComponentCategoryId,
+                        c.ComponentConditionId,
+                        c.Name,
+                        c.Details,
+                        c.SortOrder,
+                        DisplayName = part.Name,
+                        DisplayDetails = part.Details,
+                        Category = part.CategoryName,
+                        Condition = part.Condition?.Name,
+                        Translations = c.Translations.OrderBy(t => t.Locale, StringComparer.Ordinal)
+                            .Select(t => new { t.Locale, t.Name, t.Details }),
+                    };
                 }),
             });
         }
+
+        [McpServerTool(Name = "list_build_suggestions", Title = "List suggested computer changes", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+        [Description("Lists the changes suggested for computers with suggest_build_change, newest first: id, buildId, the computer's Norwegian title, status (pending, approved, rejected or outdated), reason, createdAt, and outdatedReason (held or changed) for one that could not be applied. Returns { total, offset, items }.")]
+        [Authorize(Policy = AppKitMcpPolicies.Read)]
+        public async Task<CallToolResult> ListBuildSuggestions(
+            [Description("Only the suggestions for this computer id. Leave out for all.")] int? buildId = null,
+            [Description(LimitHelp)] int limit = DefaultLimit,
+            [Description(OffsetHelp)] int offset = 0,
+            CancellationToken ct = default)
+        {
+            await suggestions.MarkStaleAsync(buildId, ct);
+            var query = db.BuildSuggestions.AsNoTracking();
+            if (buildId is { } only) query = query.Where(s => s.PcBuildId == only);
+
+            (limit, offset) = Paging(limit, offset);
+            var total = await query.CountAsync(ct);
+            var rows = await query
+                .OrderByDescending(s => s.CreatedAt).ThenByDescending(s => s.Id)
+                .Skip(offset).Take(limit)
+                .Select(s => new
+                {
+                    s.Id, s.PcBuildId, s.Status, s.Reason, s.CreatedAt, s.OutdatedReason,
+                    Slug = s.PcBuild!.Slug,
+                    Translations = s.PcBuild.Translations.OrderBy(t => t.Id).Select(t => new { t.Locale, t.Title }).ToList(),
+                })
+                .AsSingleQuery()
+                .ToListAsync(ct);
+
+            return ToolResults.Ok(new Page<object>(total, offset, rows.Select(s => (object)new
+            {
+                s.Id,
+                BuildId = s.PcBuildId,
+                Title = (s.Translations.FirstOrDefault(t => t.Locale == Locales.Default) ?? s.Translations.FirstOrDefault())?.Title ?? s.Slug,
+                s.Status,
+                s.Reason,
+                CreatedAt = UtcMillis(s.CreatedAt),
+                s.OutdatedReason,
+            }).ToList()));
+        }
+
+        /// <summary>The time as ISO 8601 UTC to the millisecond, the precision the build save compares at.</summary>
+        internal static string UtcMillis(DateTime value) =>
+            (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value)
+                .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
         [McpServerTool(Name = "list_catalog", Title = "List the parts catalog", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
         [Description("Lists the parts catalog in pages of parts, ordered by category, manufacturer and name. Each part has its category, manufacturer and details. Returns { total, offset, items, categories }, where categories lists every category with its Norwegian name.")]

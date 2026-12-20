@@ -31,6 +31,14 @@ public class BuildSlicesTests : TestBase
         ]
     };
 
+    /// <summary>The build unpublished, so the service saves it without a condition on its part.</summary>
+    private static CreateBuildDto Draft()
+    {
+        var dto = Dto();
+        dto.Published = false;
+        return dto;
+    }
+
     private static async Task<PcBuild> SeedBuildAsync(ApplicationDbContext db, string slug = "gaming-pc", bool published = true)
     {
         var build = new PcBuild
@@ -54,7 +62,7 @@ public class BuildSlicesTests : TestBase
     {
         await using var db = CreateDbContext();
 
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto(), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Draft(), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal("gaming-pc-4070", created.Value!.Slug);
         Assert.Single(created.Value.Translations);
@@ -68,8 +76,8 @@ public class BuildSlicesTests : TestBase
     {
         await using var db = CreateDbContext();
 
-        await BuildCommands.Create(Dto(), db, default);
-        var second = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto(), db, default));
+        await BuildCommands.Create(Draft(), CreateBuildService(db), AdminUser, default);
+        var second = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Draft(), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal("gaming-pc-4070-2", second.Value!.Slug);
     }
@@ -130,6 +138,24 @@ public class BuildSlicesTests : TestBase
         Assert.Equal(["en", "no"], en.Value.AvailableLocales);
     }
 
+    [Theory]
+    [InlineData("Available", true)]
+    [InlineData("reserved", true)]
+    [InlineData("SOLD", true)]
+    [InlineData("2", false)]
+    [InlineData("0,2", false)]
+    [InlineData(" sold ", false)]
+    [InlineData("", false)]
+    public void Validator_AcceptsOnlyAvailabilityNames(string availability, bool valid)
+    {
+        var dto = Draft();
+        dto.Availability = availability;
+
+        var result = new CreateBuildValidator().Validate(dto);
+
+        Assert.Equal(valid, !result.Errors.Any(e => e.PropertyName == nameof(CreateBuildDto.Availability)));
+    }
+
     [Fact]
     public async Task GetBySlug_UnknownLocale_FallsBackToDefault()
     {
@@ -157,7 +183,7 @@ public class BuildSlicesTests : TestBase
     public async Task Update_ReplacesTranslationsAndReslugsOnTitleChange()
     {
         await using var db = CreateDbContext();
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto(), db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Draft(), CreateBuildService(db), AdminUser, default));
 
         var dto = new UpdateBuildDto
         {
@@ -171,7 +197,7 @@ public class BuildSlicesTests : TestBase
             ]
         };
 
-        var ok = Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, db, CreateImageService(db), default));
+        var ok = Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, CreateBuildService(db), AdminUser, default));
 
         Assert.Equal("kontor-pc", ok.Value!.Slug);
         Assert.Equal("Sold", ok.Value.Availability);
@@ -185,7 +211,7 @@ public class BuildSlicesTests : TestBase
         await using var db = CreateDbContext();
         var build = await SeedBuildAsync(db);
 
-        Assert.IsType<NoContent>(await BuildCommands.Delete(build.Id, db, CreateImageService(db), default));
+        Assert.IsType<NoContent>(await BuildCommands.Delete(build.Id, CreateBuildService(db), AdminUser, default));
 
         Assert.Empty(await db.PcBuilds.ToListAsync());
     }
@@ -194,7 +220,7 @@ public class BuildSlicesTests : TestBase
     public async Task Delete_UnknownId_ReturnsNotFound()
     {
         await using var db = CreateDbContext();
-        Assert.IsType<NotFound>(await BuildCommands.Delete(404, db, CreateImageService(db), default));
+        Assert.IsType<NotFound>(await BuildCommands.Delete(404, CreateBuildService(db), AdminUser, default));
     }
 
     private static UpdateBuildDto UpdateDto(string availability, DateOnly? soldOn = null) => new()
@@ -212,7 +238,7 @@ public class BuildSlicesTests : TestBase
         var build = await SeedBuildAsync(db);
 
         var ok = Assert.IsType<Ok<BuildAdminDto>>(
-            await BuildCommands.Update(build.Id, UpdateDto("Sold"), db, CreateImageService(db), default));
+            await BuildCommands.Update(build.Id, UpdateDto("Sold"), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal(DateOnly.FromDateTime(DateTime.UtcNow), ok.Value!.SoldOn);
     }
@@ -226,7 +252,7 @@ public class BuildSlicesTests : TestBase
         await db.SaveChangesAsync();
 
         var ok = Assert.IsType<Ok<BuildAdminDto>>(
-            await BuildCommands.Update(build.Id, UpdateDto("Sold"), db, CreateImageService(db), default));
+            await BuildCommands.Update(build.Id, UpdateDto("Sold"), CreateBuildService(db), AdminUser, default));
 
         Assert.Null(ok.Value!.SoldOn);
     }
@@ -239,7 +265,7 @@ public class BuildSlicesTests : TestBase
         var sold = new DateOnly(2026, 3, 14);
 
         var ok = Assert.IsType<Ok<BuildAdminDto>>(
-            await BuildCommands.Update(build.Id, UpdateDto("Sold", sold), db, CreateImageService(db), default));
+            await BuildCommands.Update(build.Id, UpdateDto("Sold", sold), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal(sold, ok.Value!.SoldOn);
     }
@@ -255,7 +281,7 @@ public class BuildSlicesTests : TestBase
         await db.SaveChangesAsync();
 
         var ok = Assert.IsType<Ok<BuildAdminDto>>(
-            await BuildCommands.Update(build.Id, UpdateDto("Reserved"), db, CreateImageService(db), default));
+            await BuildCommands.Update(build.Id, UpdateDto("Reserved"), CreateBuildService(db), AdminUser, default));
 
         Assert.Equal("Reserved", ok.Value!.Availability);
         Assert.Equal(sold, ok.Value.SoldOn);
@@ -277,7 +303,7 @@ public class BuildSlicesTests : TestBase
         var build = await SeedHeldBuildAsync(db);
 
         Assert.IsType<Ok<BuildAdminDto>>(
-            await BuildCommands.Update(build.Id, UpdateDto("Available"), db, CreateImageService(db), TestContext.Current.CancellationToken));
+            await BuildCommands.Update(build.Id, UpdateDto("Available"), CreateBuildService(db), AdminUser, TestContext.Current.CancellationToken));
 
         var reloaded = await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == build.Id, TestContext.Current.CancellationToken);
         Assert.Equal(BuildAvailability.Available, reloaded.Availability);
@@ -293,7 +319,7 @@ public class BuildSlicesTests : TestBase
         dto.Translations = [new BuildTranslationInput { Locale = "no", Title = "Ny tittel" }];
 
         Assert.IsType<Ok<BuildAdminDto>>(
-            await BuildCommands.Update(build.Id, dto, db, CreateImageService(db), TestContext.Current.CancellationToken));
+            await BuildCommands.Update(build.Id, dto, CreateBuildService(db), AdminUser, TestContext.Current.CancellationToken));
 
         var reloaded = await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == build.Id, TestContext.Current.CancellationToken);
         Assert.Equal("ny-tittel", reloaded.Slug);
@@ -305,10 +331,10 @@ public class BuildSlicesTests : TestBase
     {
         await using var db = CreateDbContext();
 
-        var dto = Dto();
+        var dto = Draft();
         dto.BuildClassId = 404;
 
-        var result = await BuildCommands.Create(dto, db, default);
+        var result = await BuildCommands.Create(dto, CreateBuildService(db), AdminUser, default);
 
         Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsType<ProblemHttpResult>(result).StatusCode);
         Assert.Empty(await db.PcBuilds.ToListAsync());
@@ -323,7 +349,7 @@ public class BuildSlicesTests : TestBase
         var dto = UpdateDto("Available");
         dto.BuildClassId = 404;
 
-        var result = await BuildCommands.Update(build.Id, dto, db, CreateImageService(db), default);
+        var result = await BuildCommands.Update(build.Id, dto, CreateBuildService(db), AdminUser, default);
 
         Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsType<ProblemHttpResult>(result).StatusCode);
     }
@@ -353,7 +379,7 @@ public class BuildSlicesTests : TestBase
         var dto = Dto();
         dto.Components[0].ComponentConditionId = condition.Id;
 
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(dto, db, default));
+        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(dto, CreateBuildService(db), AdminUser, default));
 
         Assert.Equal(new ComponentConditionRef(condition.Id, "brukt", "Brukt"), created.Value!.Components.Single().Condition);
     }
@@ -365,7 +391,7 @@ public class BuildSlicesTests : TestBase
         var condition = await SeedConditionAsync(db);
         var dto = Dto("Gaming-PC");
         dto.Components[0].ComponentConditionId = condition.Id;
-        await BuildCommands.Create(dto, db, default);
+        await BuildCommands.Create(dto, CreateBuildService(db), AdminUser, default);
         var http = MakeControllerContext().HttpContext;
 
         var en = Assert.IsType<Ok<BuildDetailDto>>(await BuildQueries.GetBySlug("gaming-pc", http, db, default, "en"));
@@ -381,7 +407,7 @@ public class BuildSlicesTests : TestBase
         var dto = Dto();
         dto.Components[0].ComponentConditionId = 404;
 
-        var result = await BuildCommands.Create(dto, db, default);
+        var result = await BuildCommands.Create(dto, CreateBuildService(db), AdminUser, default);
 
         Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsType<ProblemHttpResult>(result).StatusCode);
         Assert.Empty(await db.PcBuilds.ToListAsync());
@@ -396,7 +422,7 @@ public class BuildSlicesTests : TestBase
         var dto = UpdateDto("Available");
         dto.Components = [new BuildComponentInput { Name = "RTX 3070", ComponentConditionId = 404 }];
 
-        var result = await BuildCommands.Update(build.Id, dto, db, CreateImageService(db), default);
+        var result = await BuildCommands.Update(build.Id, dto, CreateBuildService(db), AdminUser, default);
 
         Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsType<ProblemHttpResult>(result).StatusCode);
     }

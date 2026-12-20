@@ -1,7 +1,11 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using altinnendata_api.Models;
 using Xunit;
 
 namespace altinnendata_api.Tests;
@@ -103,6 +107,9 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
     [InlineData("GET", "/api/faq/1/versions")]
     [InlineData("GET", "/api/faq/1/versions/1")]
     [InlineData("POST", "/api/faq/1/versions/1/restore")]
+    [InlineData("GET", "/api/builds/1/versions")]
+    [InlineData("GET", "/api/builds/1/versions/1")]
+    [InlineData("POST", "/api/builds/1/versions/1/restore")]
     [InlineData("GET", "/api/content-changes")]
     public async Task SignedOut_ContentVersionRoutes_Answer401(string method, string path)
     {
@@ -122,7 +129,7 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
             .Where(e => e.RoutePattern.RawText is { } raw
                         && (raw.Contains("/versions", StringComparison.Ordinal) || raw == "/api/content-changes"))
             .ToList();
-        Assert.Equal(7, endpoints.Count);
+        Assert.Equal(10, endpoints.Count);
 
         Assert.All(endpoints, e =>
         {
@@ -130,6 +137,81 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
             Assert.Null(e.Metadata.GetMetadata<IAllowAnonymous>());
         });
     }
+
+    [Theory]
+    [MemberData(nameof(SuggestionRoutes))]
+    public async Task SignedOut_BuildSuggestionRoutes_Answer401(string method, string path)
+    {
+        var client = _factory.CreateClient();
+
+        var response = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Theory]
+    [MemberData(nameof(SuggestionRoutes))]
+    public async Task NonAdmin_BuildSuggestionRoutes_Answer403(string method, string path)
+    {
+        var client = await SignedInNonAdminAsync();
+
+        var response = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public void BuildSuggestionEndpoints_RequireAdmin()
+    {
+        var endpoints = _factory.Services.GetServices<EndpointDataSource>()
+            .SelectMany(s => s.Endpoints)
+            .OfType<RouteEndpoint>()
+            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/admin/build-suggestions", StringComparison.Ordinal) == true)
+            .ToList();
+        Assert.Equal(5, endpoints.Count);
+
+        Assert.All(endpoints, e =>
+        {
+            Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == "Admin");
+            Assert.Null(e.Metadata.GetMetadata<IAllowAnonymous>());
+        });
+    }
+
+    public static TheoryData<string, string> SuggestionRoutes => new()
+    {
+        { "GET", "/api/admin/build-suggestions?status=pending" },
+        { "GET", "/api/admin/build-suggestions/count" },
+        { "GET", "/api/admin/build-suggestions/1" },
+        { "POST", "/api/admin/build-suggestions/1/approve" },
+        { "POST", "/api/admin/build-suggestions/1/reject" },
+    };
+
+    /// <summary>A client signed in as a user without the admin role.</summary>
+    private async Task<HttpClient> SignedInNonAdminAsync()
+    {
+        const string email = "reader@altinnendata.invalid";
+        const string password = "Password1!";
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<User>>();
+            if (await users.FindByEmailAsync(email) is null)
+            {
+                var result = await users.CreateAsync(
+                    new User { UserName = email, Email = email, EmailConfirmed = true, FirstName = "Reader", LastName = "User" },
+                    password);
+                Assert.True(result.Succeeded, string.Join(", ", result.Errors.Select(e => e.Description)));
+            }
+        }
+
+        var client = _factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email, password }, TestContext.Current.CancellationToken);
+        login.EnsureSuccessStatusCode();
+        var token = (await login.Content.ReadFromJsonAsync<TokenResponse>(TestContext.Current.CancellationToken))!.Token;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    private sealed record TokenResponse(string Token);
 
     [Fact]
     public void NoEndpoint_IsBothAdminOnlyAndAnonymous()
