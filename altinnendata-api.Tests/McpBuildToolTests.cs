@@ -636,7 +636,7 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         {
             var first = await db.BuildSuggestions.Where(s => s.PcBuildId == id).OrderBy(s => s.Id).FirstAsync(Ct);
             first.Status = BuildSuggestionStatus.Outdated;
-            first.OutdatedReason = "Endret siden";
+            first.OutdatedReason = BuildSuggestionOutdatedReason.Changed;
             await db.SaveChangesAsync(Ct);
         }
 
@@ -655,7 +655,7 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var older = Assert.Single(Json(await client.CallToolAsync("list_build_suggestions",
             new Dictionary<string, object?> { ["buildId"] = id, ["limit"] = 1, ["offset"] = 1 }, cancellationToken: Ct))
             .GetProperty("items").EnumerateArray());
-        Assert.Equal(("Første", "outdated", "Endret siden"),
+        Assert.Equal(("Første", "outdated", "changed"),
             (older.GetProperty("reason").GetString(), older.GetProperty("status").GetString(), older.GetProperty("outdatedReason").GetString()));
 
         Assert.Equal(1, Json(await client.CallToolAsync("get_build", new Dictionary<string, object?> { ["id"] = id }, cancellationToken: Ct))

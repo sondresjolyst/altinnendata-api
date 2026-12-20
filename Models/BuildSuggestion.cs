@@ -48,7 +48,7 @@ namespace altinnendata_api.Models
 
         public DateTime? DecidedAt { get; set; }
 
-        /// <summary>Why the suggestion could not be applied, when <see cref="Status"/> is outdated.</summary>
+        /// <summary>Why the suggestion could not be applied, when <see cref="Status"/> is outdated. One of <see cref="BuildSuggestionOutdatedReason"/>.</summary>
         [MaxLength(500)]
         public string? OutdatedReason { get; set; }
 
@@ -62,5 +62,15 @@ namespace altinnendata_api.Models
         public const string Approved = "approved";
         public const string Rejected = "rejected";
         public const string Outdated = "outdated";
+    }
+
+    /// <summary>The codes of <see cref="BuildSuggestion.OutdatedReason"/>. The admin app shows its own text for each.</summary>
+    public static class BuildSuggestionOutdatedReason
+    {
+        /// <summary>An order held the computer in checkout.</summary>
+        public const string Held = "held";
+
+        /// <summary>The computer changed after the suggestion was made.</summary>
+        public const string Changed = "changed";
     }
 }

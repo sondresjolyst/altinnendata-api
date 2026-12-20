@@ -373,7 +373,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "list_build_suggestions", Title = "List suggested computer changes", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Lists the changes suggested for computers with suggest_build_change, newest first: id, buildId, the computer's Norwegian title, status (pending, approved, rejected or outdated), reason, createdAt, and outdatedReason for one that could not be applied. Returns { total, offset, items }.")]
+        [Description("Lists the changes suggested for computers with suggest_build_change, newest first: id, buildId, the computer's Norwegian title, status (pending, approved, rejected or outdated), reason, createdAt, and outdatedReason (held or changed) for one that could not be applied. Returns { total, offset, items }.")]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> ListBuildSuggestions(
             [Description("Only the suggestions for this computer id. Leave out for all.")] int? buildId = null,

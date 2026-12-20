@@ -184,7 +184,7 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(versionsBefore, (await VersionsOf(db, build.Id)).Count);
         var suggestion = await ReadSuggestionAsync(db, id);
         Assert.Equal(BuildSuggestionStatus.Outdated, suggestion.Status);
-        Assert.Equal(BuildSuggestionService.ChangedReason, suggestion.OutdatedReason);
+        Assert.Equal(BuildSuggestionOutdatedReason.Changed, suggestion.OutdatedReason);
         Assert.NotNull(suggestion.DecidedAt);
     }
 
@@ -207,7 +207,7 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(18990, after.PriceNok);
         var suggestion = await ReadSuggestionAsync(db, id);
         Assert.Equal(BuildSuggestionStatus.Outdated, suggestion.Status);
-        Assert.Equal(BuildSuggestionService.HeldReason, suggestion.OutdatedReason);
+        Assert.Equal(BuildSuggestionOutdatedReason.Held, suggestion.OutdatedReason);
     }
 
     [Fact]
@@ -233,7 +233,7 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
 
         Assert.Equal("suggestionOutdated", Code(result));
         Assert.Equal(order.Id, (await ReadBuildAsync(db, build.Id)).HeldByOrderId);
-        Assert.Equal(BuildSuggestionService.HeldReason, (await ReadSuggestionAsync(db, id)).OutdatedReason);
+        Assert.Equal(BuildSuggestionOutdatedReason.Held, (await ReadSuggestionAsync(db, id)).OutdatedReason);
     }
 
     /// <summary>Runs <paramref name="change"/> once, right after the first query whose text contains <paramref name="text"/>.</summary>

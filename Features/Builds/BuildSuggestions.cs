@@ -54,8 +54,8 @@ namespace altinnendata_api.Features.Builds
     /// </summary>
     public class BuildSuggestionService(ApplicationDbContext db, BuildService builds, TimeProvider time)
     {
-        public const string HeldReason = "Datamaskinen er i en aktiv betaling.";
-        public const string ChangedReason = "Datamaskinen er endret etter at forslaget ble laget.";
+        private const string HeldMessage = "Datamaskinen er i en aktiv betaling.";
+        private const string ChangedMessage = "Datamaskinen er endret etter at forslaget ble laget.";
         public const string DecidedMessage = "Forslaget er allerede behandlet.";
 
         public static readonly string[] Statuses =
@@ -95,7 +95,7 @@ namespace altinnendata_api.Features.Builds
 
             // The save refuses a held build too, but a hold also moves UpdatedAt, so this gives the clearer reason.
             if (await db.PcBuilds.AnyAsync(b => b.Id == suggestion.PcBuildId && b.HeldByOrderId != null, ct))
-                return await MarkOutdatedAsync(id, HeldReason, userId, ct);
+                return await MarkOutdatedAsync(id, BuildSuggestionOutdatedReason.Held, userId, ct);
 
             var snapshot = Snapshot(suggestion);
             var result = await builds.UpdateAsync(suggestion.PcBuildId, _ => snapshot.ToInput(), suggestion.BaseUpdatedAt,
@@ -104,13 +104,13 @@ namespace altinnendata_api.Features.Builds
 
             if (result.Succeeded) return await DoneAsync(id, ct);
             if (result.NotFound) return new SuggestionResult(SuggestionOutcome.NotFound);
-            if (result.Error == BuildService.HeldMessage) return await MarkOutdatedAsync(id, HeldReason, userId, ct);
+            if (result.Error == BuildService.HeldMessage) return await MarkOutdatedAsync(id, BuildSuggestionOutdatedReason.Held, userId, ct);
             // A conflict is a stale build, or another decision that claimed the suggestion first. A hold placed after
             // the check above also moves UpdatedAt, so the build is read again for the reason.
             if (result.Conflict != null)
             {
                 var held = await db.PcBuilds.AnyAsync(b => b.Id == suggestion.PcBuildId && b.HeldByOrderId != null, ct);
-                return await MarkOutdatedAsync(id, held ? HeldReason : ChangedReason, userId, ct);
+                return await MarkOutdatedAsync(id, held ? BuildSuggestionOutdatedReason.Held : BuildSuggestionOutdatedReason.Changed, userId, ct);
             }
             if (result.ValidationErrors != null)
                 return new SuggestionResult(SuggestionOutcome.Invalid, Errors: result.ValidationErrors);
@@ -126,7 +126,8 @@ namespace altinnendata_api.Features.Builds
         private async Task<SuggestionResult> MarkOutdatedAsync(int id, string reason, string? userId, CancellationToken ct)
         {
             if (!await DecideAsync(id, BuildSuggestionStatus.Outdated, reason, userId, ct)) return await MissingOrDecidedAsync(id, ct);
-            return new SuggestionResult(SuggestionOutcome.Outdated, Message: reason);
+            return new SuggestionResult(SuggestionOutcome.Outdated,
+                Message: reason == BuildSuggestionOutdatedReason.Held ? HeldMessage : ChangedMessage);
         }
 
         /// <summary>Moves a pending suggestion to <paramref name="status"/>. False when it is gone or no longer pending.</summary>
