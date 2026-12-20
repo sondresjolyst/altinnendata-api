@@ -109,8 +109,18 @@ namespace altinnendata_api.Features.Articles
             input = ForSource(input, source);
             if (await ValidateAsync(input, ct) is { } invalid) return invalid;
 
-            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, ct);
+            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, validate: false, ct);
         }
+
+        /// <summary>
+        /// Saves the input <paramref name="inputFor"/> makes from the article as it is inside the save, after the row
+        /// lock. A caller that merges with the current content uses this, so a change committed after its own read is
+        /// not overwritten. <paramref name="inputFor"/> can run more than once and must not have side effects.
+        /// </summary>
+        public Task<ServiceResult<ArticleAdminDto>> UpdateAsync(
+            int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, CancellationToken ct) =>
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
+                restoring: null, validate: true, ct);
 
         /// <summary>
         /// Puts back the content of version <paramref name="number"/>. The article keeps its current publish state,
@@ -125,7 +135,7 @@ namespace altinnendata_api.Features.Articles
 
             var snapshot = JsonSerializer.Deserialize<ArticleSnapshot>(version.Snapshot, ContentVersionService.SnapshotOptions)!;
             return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { Published = current.Published }, source,
-                requireUnpublished: false, restoring: number, ct);
+                requireUnpublished: false, restoring: number, validate: true, ct);
         }
 
         /// <summary>Deletes the article with its versions, then the images nothing else uses.</summary>
@@ -172,13 +182,13 @@ namespace altinnendata_api.Features.Articles
         /// </summary>
         private async Task<ServiceResult<ArticleAdminDto>> SaveWithRetryAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            CancellationToken ct)
+            bool validate, CancellationToken ct)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, ct);
+                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, validate, ct);
                 }
                 catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
                 {
@@ -201,7 +211,7 @@ namespace altinnendata_api.Features.Articles
         /// </summary>
         private async Task<ServiceResult<ArticleAdminDto>> SaveAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            CancellationToken ct)
+            bool validate, CancellationToken ct)
         {
             List<string> dropped;
             IReadOnlyList<string> pruned;
@@ -225,13 +235,10 @@ namespace altinnendata_api.Features.Articles
 
                 var input = inputFor(article);
                 var sections = ParseSections(input);
-                if (restoring != null)
-                {
-                    if (await MissingImagesAsync(ImageIds(input, sections), ct) is { Count: > 0 } missing)
-                        return ServiceResult<ArticleAdminDto>.Failed(
-                            $"This version uses images that no longer exist: {string.Join(", ", missing)}. Edit the article instead.");
-                    if (await ValidateAsync(input, ct) is { } invalid) return invalid;
-                }
+                if (restoring != null && await MissingImagesAsync(ImageIds(input, sections), ct) is { Count: > 0 } missing)
+                    return ServiceResult<ArticleAdminDto>.Failed(
+                        $"This version uses images that no longer exist: {string.Join(", ", missing)}. Edit the article instead.");
+                if (validate && await ValidateAsync(input, ct) is { } invalid) return invalid;
                 if (await UnknownImagesAsync(input, sections, ct) is { } unknown) return ServiceResult<ArticleAdminDto>.Invalid(unknown);
 
                 var before = Snapshot(article);

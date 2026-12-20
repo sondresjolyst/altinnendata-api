@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -17,8 +18,17 @@ namespace altinnendata_api.Features.Mcp
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         };
 
-        public static CallToolResult Ok(object value) =>
-            new() { Content = [new TextContentBlock { Text = JsonSerializer.Serialize(value, Json) }] };
+        /// <summary>The largest result in UTF-8 bytes. A larger one is refused, so it never floods the assistant's context.</summary>
+        public const int MaxBytes = 100_000;
+
+        public const string TooLarge = "The result is too large. Ask for a smaller page with limit and offset.";
+
+        public static CallToolResult Ok(object value)
+        {
+            var json = JsonSerializer.Serialize(value, Json);
+            if (Encoding.UTF8.GetByteCount(json) > MaxBytes) return Error(TooLarge);
+            return new() { Content = [new TextContentBlock { Text = json }] };
+        }
 
         public static CallToolResult Error(string text) =>
             new() { IsError = true, Content = [new TextContentBlock { Text = text }] };
@@ -41,9 +51,20 @@ namespace altinnendata_api.Features.Mcp
             }
             if (result.Error != null) return ToolResults.Error(result.Error);
 
-            var lines = (result.ValidationErrors ?? new Dictionary<string, string[]>())
-                .SelectMany(e => e.Value.Select(message => $"- {e.Key}: {Hint(e.Key, message, blocks)}"));
-            return ToolResults.Error("Nothing was saved. Fix these and try again:\n" + string.Join("\n", lines));
+            return Invalid(result.ValidationErrors ?? new Dictionary<string, string[]>(), blocks);
+        }
+
+        public const string Generic = "Nothing was saved. Try again, or make the change in admin.";
+
+        /// <summary>One line per message, with the key and the message put in words.</summary>
+        public static CallToolResult Invalid(IDictionary<string, string[]> errors, IReadOnlyList<LocaleBlocks> blocks)
+        {
+            var lines = errors
+                .SelectMany(e => e.Value.Select(message => $"- {e.Key}: {Hint(e.Key, message, blocks)}"))
+                .ToList();
+            return ToolResults.Error(lines.Count == 0
+                ? Generic
+                : "Nothing was saved. Fix these and try again:\n" + string.Join("\n", lines));
         }
 
         /// <summary>The message with the key put in words, for example "Norwegian text block 4 is too long (max 20000 characters)".</summary>

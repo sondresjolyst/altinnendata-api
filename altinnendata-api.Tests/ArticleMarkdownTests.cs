@@ -188,6 +188,53 @@ public class ArticleMarkdownTests
     }
 
     [Fact]
+    public void A_hidden_marker_hides_the_next_block_only_and_is_left_out_of_the_text()
+    {
+        var split = ArticleMarkdown.Split(
+            "Intro.\n\n<!-- hidden -->\n\n## Secret\n\nHidden body.\n\n## Open\n\nVisible.\n\n<!-- hidden -->\n\n![Alt](https://x.test/a.png)\n\nAfter.");
+        Assert.Equal(5, split.Blocks.Count);
+        Assert.False(Text(split.Blocks[0]).Hidden);
+        Assert.Equal("Intro.", Text(split.Blocks[0]).Body);
+        Assert.True(Text(split.Blocks[1]).Hidden);
+        Assert.Equal("Secret", Text(split.Blocks[1]).Heading);
+        Assert.Equal("Hidden body.", Text(split.Blocks[1]).Body);
+        Assert.False(Text(split.Blocks[2]).Hidden);
+        Assert.Equal("Visible.", Text(split.Blocks[2]).Body);
+        Assert.True(Assert.IsType<ImageBlock>(split.Blocks[3]).Hidden);
+        Assert.False(Text(split.Blocks[4]).Hidden);
+        Assert.DoesNotContain(split.Blocks.OfType<TextBlock>(), b => b.Body.Contains("hidden"));
+    }
+
+    [Fact]
+    public void A_hidden_marker_before_text_without_heading_hides_that_text()
+    {
+        var split = ArticleMarkdown.Split("Open.\n\n<!-- hidden -->\nSecret line.\n");
+        Assert.Equal(2, split.Blocks.Count);
+        Assert.False(Text(split.Blocks[0]).Hidden);
+        var hidden = Text(split.Blocks[1]);
+        Assert.True(hidden.Hidden);
+        Assert.Equal("Secret line.", hidden.Body);
+    }
+
+    [Fact]
+    public void Other_comments_and_a_marker_inside_a_paragraph_stay_text()
+    {
+        var split = ArticleMarkdown.Split("<!-- note -->\n\nText <!-- hidden --> inline.");
+        var block = Text(Assert.Single(split.Blocks));
+        Assert.False(block.Hidden);
+        Assert.Contains("<!-- note -->", block.Body);
+        Assert.Contains("<!-- hidden --> inline.", block.Body);
+    }
+
+    [Fact]
+    public void A_trailing_marker_hides_nothing()
+    {
+        var block = Text(Assert.Single(ArticleMarkdown.Split("Text.\n\n<!-- hidden -->\n").Blocks));
+        Assert.False(block.Hidden);
+        Assert.Equal("Text.", block.Body);
+    }
+
+    [Fact]
     public void An_image_title_is_dropped()
     {
         var image = Assert.IsType<ImageBlock>(Assert.Single(ArticleMarkdown.Split("![a](u.png \"t\")").Blocks));

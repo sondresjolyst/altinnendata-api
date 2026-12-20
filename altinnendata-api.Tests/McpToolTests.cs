@@ -17,6 +17,7 @@ using Microsoft.Extensions.Hosting;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using altinnendata_api.Features.Articles;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Mcp;
 using altinnendata_api.Models;
@@ -51,6 +52,9 @@ public sealed class McpToolHost(PostgresDatabase postgres) : IAsyncLifetime
 
     /// <summary>Every image URL the stub was asked for.</summary>
     public List<Uri> ImageRequests { get; } = [];
+
+    /// <summary>Runs inside an image download when set, so a test can change data between a tool's read and its save.</summary>
+    public Func<Uri, Task>? DuringImage { get; set; }
 
     public async ValueTask InitializeAsync()
     {
@@ -92,6 +96,7 @@ public sealed class McpToolHost(PostgresDatabase postgres) : IAsyncLifetime
     private HttpResponseMessage AnswerImage(HttpRequestMessage request)
     {
         lock (ImageRequests) ImageRequests.Add(request.RequestUri!);
+        if (DuringImage is { } during) during(request.RequestUri!).GetAwaiter().GetResult();
         if (!request.RequestUri!.AbsolutePath.EndsWith("ok.png", StringComparison.Ordinal))
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         var content = new ByteArrayContent(Png);
@@ -236,6 +241,44 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         return JsonDocument.Parse(Text(result)).RootElement.Clone();
     }
 
+    private static JsonElement Items(CallToolResult result) => Json(result).GetProperty("items");
+
+    private static bool Visible(JsonElement section) => section.GetProperty("visible").GetBoolean();
+
+    private async Task<string> NewImageAsync()
+    {
+        await using var db = host.NewDb();
+        var image = new SjolystInnovation.AppKit.Storage.Images.ContentImage
+        {
+            FileName = "a.png", ContentType = "image/png", StoredPath = $"{Guid.NewGuid():N}.png",
+        };
+        db.ContentImages.Add(image);
+        await db.SaveChangesAsync(Ct);
+        return image.Id;
+    }
+
+    /// <summary>An unpublished article written straight to the database, with the given sections in Norwegian.</summary>
+    private async Task<int> SeedDraftAsync(string sectionsJson, params string[] imageIds)
+    {
+        await using var db = host.NewDb();
+        var article = new Article
+        {
+            Slug = $"utkast-{Guid.NewGuid():N}",
+            Translations = [new ArticleTranslation { Locale = "no", Title = "Utkast", Summary = "S", SectionsJson = sectionsJson }],
+            Images = imageIds.Select(i => new ArticleImage { ContentImageId = i }).ToList(),
+        };
+        db.Articles.Add(article);
+        await db.SaveChangesAsync(Ct);
+        return article.Id;
+    }
+
+    private async Task<string> MarkdownOfAsync(int id)
+    {
+        var article = Json(await CallAsync("get_article", new() { ["id"] = id }));
+        return article.GetProperty("translations").EnumerateArray()
+            .Single(t => t.GetProperty("locale").GetString() == "no").GetProperty("markdown").GetString()!;
+    }
+
     private async Task<CallToolResult> CallAsync(string tool, Dictionary<string, object?> args, string? token = null)
     {
         await using var client = await host.ClientAsync(token ?? host.WriteToken);
@@ -299,7 +342,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal(ReadTools.Concat(WriteTools).Order(), tools.Select(t => t.Name).Order());
         var create = tools.Single(t => t.Name == "create_article_draft").ProtocolTool.InputSchema.GetProperty("properties");
         Assert.Equal(
-            ["coverAlt", "coverImageUrl", "markdown", "markdownEn", "slug", "summary", "summaryEn", "title", "titleEn"],
+            ["coverImageUrl", "markdown", "markdownEn", "slug", "summary", "summaryEn", "title", "titleEn"],
             create.EnumerateObject().Select(p => p.Name).Order());
         foreach (var tool in tools)
         {
@@ -406,7 +449,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var result = Json(await CallAsync("create_article_draft", new()
         {
             ["title"] = "Med feil", ["summary"] = "S.", ["markdown"] = markdown,
-            ["coverImageUrl"] = "http://images.test/ok.png", ["coverAlt"] = "Omslag",
+            ["coverImageUrl"] = "http://images.test/ok.png",
         }));
 
         var failures = result.GetProperty("imageFailures").EnumerateArray().Select(f => f.GetString()!).ToList();
@@ -598,7 +641,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var id = await CreateDraftAsync("Intro.\n\n## Del 1\n\nTekst.\n\n![Kabinett](https://images.test/ok.png)", "Rundtur");
         var published = await SeedPublishedArticleAsync("Synlig");
 
-        var drafts = Json(await CallAsync("list_articles", new() { ["status"] = "draft" }));
+        var drafts = Items(await CallAsync("list_articles", new() { ["status"] = "draft" }));
         Assert.Contains(drafts.EnumerateArray(), a => a.GetProperty("id").GetInt32() == id);
         Assert.DoesNotContain(drafts.EnumerateArray(), a => a.GetProperty("id").GetInt32() == published);
         var summary = drafts.EnumerateArray().Single(a => a.GetProperty("id").GetInt32() == id);
@@ -606,11 +649,11 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.False(summary.GetProperty("published").GetBoolean());
         Assert.False(summary.TryGetProperty("markdown", out _));
 
-        var live = Json(await CallAsync("list_articles", new() { ["status"] = "published" }));
+        var live = Items(await CallAsync("list_articles", new() { ["status"] = "published" }));
         Assert.Contains(live.EnumerateArray(), a => a.GetProperty("id").GetInt32() == published);
         Assert.DoesNotContain(live.EnumerateArray(), a => a.GetProperty("id").GetInt32() == id);
 
-        var all = Json(await CallAsync("list_articles", new()));
+        var all = Items(await CallAsync("list_articles", new()));
         Assert.Contains(all.EnumerateArray(), a => a.GetProperty("id").GetInt32() == id);
         Assert.Contains(all.EnumerateArray(), a => a.GetProperty("id").GetInt32() == published);
 
@@ -650,7 +693,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
             ["questionEn"] = "Warranty?", ["answerEn"] = "Yes.",
         })).GetProperty("id").GetInt32();
 
-        var list = Json(await CallAsync("list_faq", new()));
+        var list = Items(await CallAsync("list_faq", new()));
         var item = list.EnumerateArray().Single(f => f.GetProperty("id").GetInt32() == id);
         Assert.Equal("garanti-mcp", item.GetProperty("anchor").GetString());
         Assert.False(item.GetProperty("published").GetBoolean());
@@ -701,7 +744,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
             draftId = draft.Id;
         }
 
-        var builds = Json(await CallAsync("list_builds", new()));
+        var builds = Items(await CallAsync("list_builds", new()));
         var listed = builds.EnumerateArray().Single(b => b.GetProperty("id").GetInt32() == buildId);
         Assert.Equal("Gamingbygg", listed.GetProperty("title").GetString());
         Assert.Equal(12990, listed.GetProperty("priceNok").GetInt32());
@@ -710,7 +753,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Contains("Ryzen 5 5600", listed.GetProperty("parts").EnumerateArray().Select(p => p.GetString()!).First());
         Assert.Contains(builds.EnumerateArray(), b => b.GetProperty("id").GetInt32() == draftId);
 
-        var publicOnly = Json(await CallAsync("list_builds", new() { ["includeUnpublished"] = false }));
+        var publicOnly = Items(await CallAsync("list_builds", new() { ["includeUnpublished"] = false }));
         Assert.DoesNotContain(publicOnly.EnumerateArray(), b => b.GetProperty("id").GetInt32() == draftId);
 
         var detail = Json(await CallAsync("get_build", new() { ["id"] = buildId }));
@@ -726,15 +769,258 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
 
         Assert.True((await CallAsync("get_build", new() { ["id"] = 999999 })).IsError);
 
-        var catalog = Json(await CallAsync("list_catalog", new()));
-        var catalogPart = catalog.EnumerateArray().SelectMany(c => c.GetProperty("parts").EnumerateArray())
-            .Single(p => p.GetProperty("id").GetInt32() == partId);
+        var catalog = Json(await CallAsync("list_catalog", new() { ["limit"] = 100 }));
+        var catalogPart = catalog.GetProperty("items").EnumerateArray().Single(p => p.GetProperty("id").GetInt32() == partId);
         Assert.Equal("Ryzen 5 5600", catalogPart.GetProperty("name").GetString());
         Assert.Equal("6 kjerner", catalogPart.GetProperty("details").GetString());
+        Assert.False(string.IsNullOrEmpty(catalogPart.GetProperty("category").GetString()));
+        Assert.NotEmpty(catalog.GetProperty("categories").EnumerateArray());
 
         var conditions = Json(await CallAsync("list_conditions", new()));
         var listedCondition = conditions.EnumerateArray().Single(c => c.GetProperty("id").GetInt32() == conditionId);
         Assert.Equal("Brukt", listedCondition.GetProperty("name").GetString());
         Assert.Equal("Used", listedCondition.GetProperty("nameEn").GetString());
+    }
+
+    [Fact]
+    public async Task Hidden_text_and_image_blocks_round_trip_and_stay_hidden()
+    {
+        const string markdown =
+            "Synlig.\n\n<!-- hidden -->\n\n## Skjult\n\nSkjult tekst.\n\n<!-- hidden -->\n\n![Skjult bilde](https://images.test/hidden-ok.png)\n\n## Åpen\n\nÅpen tekst.";
+        var id = await CreateDraftAsync(markdown, "Skjulte blokker");
+
+        var sections = Sections((await ArticleAsync(id)).Translations.Single());
+        Assert.Equal([true, false, false, true], sections.Select(Visible));
+
+        var round = await MarkdownOfAsync(id);
+        var imageId = Str(sections[2], "imageId");
+        Assert.Equal(
+            $"Synlig.\n\n<!-- hidden -->\n\n## Skjult\n\nSkjult tekst.\n\n<!-- hidden -->\n\n![Skjult bilde]({McpToolHost.SiteBase}/content-images/{imageId})\n\n## Åpen\n\nÅpen tekst.",
+            round);
+
+        Json(await CallAsync("update_article_draft", new()
+        {
+            ["id"] = id, ["title"] = "Skjulte blokker", ["summary"] = "Kort.", ["markdown"] = round.Replace("Åpen tekst.", "Ny åpen tekst."),
+        }));
+        var after = Sections((await ArticleAsync(id)).Translations.Single());
+        Assert.Equal([true, false, false, true], after.Select(Visible));
+        Assert.Equal("Ny åpen tekst.", Str(after[3], "body"));
+        Assert.Equal(imageId, Str(after[2], "imageId"));
+    }
+
+    [Fact]
+    public async Task An_existing_image_keeps_its_caption_text_and_layout_and_its_alt_is_escaped()
+    {
+        var imageId = await NewImageAsync();
+        var sections = JsonSerializer.Serialize(new object[]
+        {
+            new { id = "t1", type = "text", visible = true, heading = (string?)null, body = "Før." },
+            new { id = "i1", type = "image", visible = true, imageId, alt = "Kort [v2] \\ ny", caption = "Bildetekst", text = "Tekst ved bildet", layout = "right" },
+        });
+        var id = await SeedDraftAsync(sections, imageId);
+
+        var markdown = await MarkdownOfAsync(id);
+        Assert.Contains("![Kort \\[v2\\] \\\\ ny](", markdown);
+
+        Json(await CallAsync("update_article_draft", new()
+        {
+            ["id"] = id, ["title"] = "Utkast", ["summary"] = "S", ["markdown"] = markdown.Replace("Før.", "Etter."),
+        }));
+
+        var after = Sections((await ArticleAsync(id)).Translations.Single());
+        Assert.Equal("Etter.", Str(after[0], "body"));
+        Assert.Equal(imageId, Str(after[1], "imageId"));
+        Assert.Equal("Kort [v2] \\ ny", Str(after[1], "alt"));
+        Assert.Equal("Bildetekst", Str(after[1], "caption"));
+        Assert.Equal("Tekst ved bildet", Str(after[1], "text"));
+        Assert.Equal("right", Str(after[1], "layout"));
+        Assert.True(Visible(after[1]));
+    }
+
+    [Fact]
+    public async Task Removing_the_hidden_marker_does_not_unhide_a_block()
+    {
+        var imageId = await NewImageAsync();
+        var sections = JsonSerializer.Serialize(new object[]
+        {
+            new { id = "t1", type = "text", visible = true, heading = (string?)null, body = "Synlig." },
+            new { id = "t2", type = "text", visible = false, heading = "Skjult", body = "Skjult tekst." },
+            new { id = "i1", type = "image", visible = false, imageId, alt = "Skjult bilde", layout = "full" },
+        });
+        var id = await SeedDraftAsync(sections, imageId);
+
+        var withoutMarkers = (await MarkdownOfAsync(id)).Replace("<!-- hidden -->\n\n", "");
+        Assert.DoesNotContain("hidden", withoutMarkers);
+
+        Json(await CallAsync("update_article_draft", new()
+        {
+            ["id"] = id, ["title"] = "Utkast", ["summary"] = "S", ["markdown"] = withoutMarkers,
+        }));
+
+        var after = Sections((await ArticleAsync(id)).Translations.Single());
+        Assert.Equal(["text", "text", "image"], after.Select(s => Str(s, "type")));
+        Assert.Equal([true, false, false], after.Select(Visible));
+        Assert.Equal("full", Str(after[2], "layout"));
+    }
+
+    [Fact]
+    public async Task An_admin_edit_made_while_the_tool_runs_is_not_overwritten()
+    {
+        var created = Json(await CallAsync("create_article_draft", new()
+        {
+            ["title"] = "Samtidig", ["summary"] = "S.", ["markdown"] = "Tekst.",
+            ["titleEn"] = "Concurrent", ["summaryEn"] = "S.", ["markdownEn"] = "Text.",
+        }));
+        var id = created.GetProperty("id").GetInt32();
+
+        // The admin saves a new English title after the tool has read the article and before it saves.
+        host.DuringImage = async uri =>
+        {
+            if (!uri.AbsolutePath.Contains("admin-edit")) return;
+            await using var db = host.NewDb();
+            var english = await db.ArticleTranslations.SingleAsync(t => t.ArticleId == id && t.Locale == "en");
+            english.Title = "Edited by admin";
+            await db.SaveChangesAsync();
+        };
+        try
+        {
+            Json(await CallAsync("update_article_draft", new()
+            {
+                ["id"] = id, ["title"] = "Samtidig 2", ["summary"] = "S.",
+                ["markdown"] = "Tekst.\n\n![Bilde](https://images.test/admin-edit-ok.png)",
+            }));
+        }
+        finally
+        {
+            host.DuringImage = null;
+        }
+
+        var article = await ArticleAsync(id);
+        Assert.Equal("Samtidig 2", article.Translations.Single(t => t.Locale == "no").Title);
+        Assert.Equal("Edited by admin", article.Translations.Single(t => t.Locale == "en").Title);
+    }
+
+    [Fact]
+    public async Task An_article_published_while_the_tool_runs_is_refused_and_the_new_image_is_removed()
+    {
+        var id = await CreateDraftAsync("Tekst.", "Publiseres underveis");
+        var images = await ImageCountAsync();
+
+        // The admin publishes after the tool's early check and before its save, so only the service guard can refuse.
+        host.DuringImage = async uri =>
+        {
+            if (!uri.AbsolutePath.Contains("publish-during")) return;
+            await using var db = host.NewDb();
+            var article = await db.Articles.SingleAsync(a => a.Id == id);
+            article.Published = true;
+            article.PublishedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        };
+        CallToolResult result;
+        try
+        {
+            result = await CallAsync("update_article_draft", new()
+            {
+                ["id"] = id, ["title"] = "Endret", ["summary"] = "S.",
+                ["markdown"] = "Endret.\n\n![Bilde](https://images.test/publish-during-ok.png)",
+            });
+        }
+        finally
+        {
+            host.DuringImage = null;
+        }
+
+        Assert.Equal(Published, Text(result));
+        var article = await ArticleAsync(id);
+        Assert.Equal("Publiseres underveis", article.Translations.Single().Title);
+        Assert.Single(await VersionsAsync(ContentEntityTypes.Article, id));
+        Assert.Equal(images, await ImageCountAsync());
+    }
+
+    [Fact]
+    public async Task Too_many_blocks_are_refused_before_any_download()
+    {
+        var requests = host.ImageRequests.Count;
+        var markdown = "![Bilde](https://images.test/many-ok.png)\n\n"
+            + string.Join("\n\n", Enumerable.Range(1, ArticleSections.MaxSections).Select(i => $"## Del {i}\n\nTekst."));
+
+        var result = await CallAsync("create_article_draft", new() { ["title"] = "Mange", ["summary"] = "S.", ["markdown"] = markdown });
+
+        Assert.True(result.IsError);
+        Assert.Contains("too many blocks (max 50)", Text(result));
+        Assert.Equal(requests, host.ImageRequests.Count);
+    }
+
+    [Fact]
+    public async Task At_most_20_images_are_downloaded_in_one_call()
+    {
+        var requests = host.ImageRequests.Count;
+        var markdown = string.Join("\n\n", Enumerable.Range(1, ContentWriteTools.MaxDownloads + 2)
+            .Select(i => $"Tekst {i}.\n\n![Bilde {i}](https://images.test/cap-{i}-ok.png)"));
+
+        var result = Json(await CallAsync("create_article_draft", new() { ["title"] = "Mange bilder", ["summary"] = "S.", ["markdown"] = markdown }));
+
+        Assert.Equal(ContentWriteTools.MaxDownloads, host.ImageRequests.Count - requests);
+        var failures = result.GetProperty("imageFailures").EnumerateArray().Select(f => f.GetString()!).ToList();
+        Assert.Equal(2, failures.Count);
+        Assert.All(failures, f => Assert.Contains("too many images in one call", f));
+        var sections = Sections((await ArticleAsync(result.GetProperty("id").GetInt32())).Translations.Single());
+        Assert.Equal(ContentWriteTools.MaxDownloads, sections.Count(s => Str(s, "type") == "image"));
+    }
+
+    [Fact]
+    public async Task A_published_article_is_refused_before_any_download()
+    {
+        var id = await SeedPublishedArticleAsync();
+        var requests = host.ImageRequests.Count;
+
+        var result = await CallAsync("update_article_draft", new()
+        {
+            ["id"] = id, ["title"] = "X", ["summary"] = "X", ["markdown"] = "![Bilde](https://images.test/early-ok.png)",
+        });
+
+        Assert.Equal(Published, Text(result));
+        Assert.Equal(requests, host.ImageRequests.Count);
+    }
+
+    [Fact]
+    public async Task Lists_come_in_pages()
+    {
+        await CreateDraftAsync("A.", "Side 1");
+        await CreateDraftAsync("B.", "Side 2");
+
+        var first = Json(await CallAsync("list_articles", new() { ["limit"] = 1 }));
+        Assert.True(first.GetProperty("total").GetInt32() >= 2);
+        Assert.Equal(0, first.GetProperty("offset").GetInt32());
+        var one = Assert.Single(first.GetProperty("items").EnumerateArray());
+
+        var second = Json(await CallAsync("list_articles", new() { ["limit"] = 1, ["offset"] = 1 }));
+        var two = Assert.Single(second.GetProperty("items").EnumerateArray());
+        Assert.NotEqual(one.GetProperty("id").GetInt32(), two.GetProperty("id").GetInt32());
+
+        var clamped = Json(await CallAsync("list_articles", new() { ["limit"] = 1000 }));
+        Assert.True(clamped.GetProperty("items").GetArrayLength() <= 100);
+    }
+
+    [Fact]
+    public void A_result_over_100_kB_is_refused_and_an_empty_error_list_has_a_generic_text()
+    {
+        var large = ToolResults.Ok(new { text = new string('x', ToolResults.MaxBytes) });
+        Assert.True(large.IsError);
+        Assert.Equal(ToolResults.TooLarge, Text(large));
+        Assert.True(ToolResults.Ok(new { text = "liten" }).IsError != true);
+
+        var empty = ToolErrors.Invalid(new Dictionary<string, string[]>(), []);
+        Assert.True(empty.IsError);
+        Assert.Equal(ToolErrors.Generic, Text(empty));
+    }
+
+    [Fact]
+    public void A_cut_to_a_byte_budget_ends_between_text_elements()
+    {
+        Assert.Equal("ab", ContentReadTools.CutToBytes("abø", 3));
+        Assert.Equal("abø", ContentReadTools.CutToBytes("abø", 4));
+        Assert.Equal("a", ContentReadTools.CutToBytes("a👍🏽", 8));
+        Assert.Equal("a👍🏽", ContentReadTools.CutToBytes("a👍🏽", 9));
     }
 }

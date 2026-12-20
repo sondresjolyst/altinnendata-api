@@ -65,6 +65,43 @@ public class ContentServiceVersionTests(PostgresDatabase postgres) : TestBase
         JsonSerializer.Deserialize<FaqSnapshot>(version.Snapshot, ContentVersionService.SnapshotOptions)!;
 
     [Fact]
+    public async Task An_update_built_from_the_locked_article_is_validated_and_lands_unpublished()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateArticleService(db).CreateAsync(Draft(), Admin, Ct));
+
+        string? seen = null;
+        var updated = Ok(await CreateArticleService(db).UpdateAsync(created.Id, article =>
+        {
+            seen = article.Translations.Single().Title;
+            return Draft(No(title: "Ny")) with { Published = true };
+        }, Claude, requireUnpublished: true, Ct));
+        Assert.Equal("Tittel", seen);
+        Assert.False(updated.Published);
+        Assert.Equal("Ny", updated.Translations.Single().Title);
+
+        var invalid = await CreateArticleService(db).UpdateAsync(created.Id, _ => Draft(No(title: " ")), Claude, requireUnpublished: true, Ct);
+        Assert.NotNull(invalid.ValidationErrors);
+        Assert.Equal(2, (await VersionsOf(db, ContentEntityTypes.Article, created.Id)).Count);
+    }
+
+    [Fact]
+    public async Task A_faq_update_built_from_the_locked_item_is_validated_and_lands_unpublished()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateFaqService(db).CreateAsync(Question(), Admin, Ct));
+
+        var updated = Ok(await CreateFaqService(db).UpdateAsync(created.Id,
+            item => Question(anchor: item.Anchor, published: true, answer: "Ny."), Claude, requireUnpublished: true, Ct));
+        Assert.False(updated.IsPublished);
+        Assert.Equal("Ny.", updated.Translations.Single().Answer);
+
+        var invalid = await CreateFaqService(db).UpdateAsync(created.Id, item => Question(anchor: item.Anchor, answer: " "), Claude, requireUnpublished: true, Ct);
+        Assert.NotNull(invalid.ValidationErrors);
+        Assert.Equal(2, (await VersionsOf(db, ContentEntityTypes.Faq, created.Id)).Count);
+    }
+
+    [Fact]
     public async Task Article_create_records_version_1_with_the_new_state()
     {
         await using var db = await postgres.NewContextAsync();

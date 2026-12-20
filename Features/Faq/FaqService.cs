@@ -80,8 +80,18 @@ namespace altinnendata_api.Features.Faq
             input = ForSource(input, source);
             if (await ValidateAsync(input, ct) is { } invalid) return invalid;
 
-            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, ct);
+            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, validate: false, ct);
         }
+
+        /// <summary>
+        /// Saves the input <paramref name="inputFor"/> makes from the item as it is inside the save, after the row
+        /// lock. A caller that merges with the current content uses this, so a change committed after its own read is
+        /// not overwritten. <paramref name="inputFor"/> can run more than once and must not have side effects.
+        /// </summary>
+        public Task<ServiceResult<FaqAdminDto>> UpdateAsync(
+            int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, CancellationToken ct) =>
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
+                restoring: null, validate: true, ct);
 
         /// <summary>
         /// Puts back the content of version <paramref name="number"/>. The item keeps its current publish state,
@@ -96,7 +106,7 @@ namespace altinnendata_api.Features.Faq
 
             var snapshot = JsonSerializer.Deserialize<FaqSnapshot>(version.Snapshot, ContentVersionService.SnapshotOptions)!;
             return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { IsPublished = current.IsPublished }, source,
-                requireUnpublished: false, restoring: number, ct);
+                requireUnpublished: false, restoring: number, validate: true, ct);
         }
 
         /// <summary>Deletes the item with its versions.</summary>
@@ -133,13 +143,13 @@ namespace altinnendata_api.Features.Faq
         /// </summary>
         private async Task<ServiceResult<FaqAdminDto>> SaveWithRetryAsync(
             int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            CancellationToken ct)
+            bool validate, CancellationToken ct)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, ct);
+                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, validate, ct);
                 }
                 catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
                 {
@@ -162,7 +172,7 @@ namespace altinnendata_api.Features.Faq
         /// </summary>
         private async Task<ServiceResult<FaqAdminDto>> SaveAsync(
             int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            CancellationToken ct)
+            bool validate, CancellationToken ct)
         {
             IReadOnlyList<string> pruned;
             await using (var transaction = await db.Database.BeginTransactionAsync(ct))
@@ -179,7 +189,7 @@ namespace altinnendata_api.Features.Faq
                 if (requireUnpublished && item.IsPublished) return ServiceResult<FaqAdminDto>.Refused();
 
                 var input = inputFor(item);
-                if (restoring != null && await ValidateAsync(input, ct) is { } invalid) return invalid;
+                if (validate && await ValidateAsync(input, ct) is { } invalid) return invalid;
 
                 var anchor = input.Anchor.Trim();
                 if (anchor != item.Anchor && await db.FaqItems.AnyAsync(f => f.Anchor == anchor && f.Id != id, ct))
