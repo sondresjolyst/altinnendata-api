@@ -5,7 +5,7 @@ namespace altinnendata_api.Models
 {
     /// <summary>
     /// A change an AI assistant proposes for a build that is not a draft. Nothing changes on the build until an admin
-    /// approves it. <see cref="Snapshot"/> is the whole build as it would be after the change.
+    /// approves it. <see cref="Snapshot"/> is the whole build as the assistant proposed it.
     /// </summary>
     public class BuildSuggestion
     {
@@ -18,12 +18,22 @@ namespace altinnendata_api.Models
         [ForeignKey(nameof(PcBuildId))]
         public PcBuild? PcBuild { get; set; }
 
-        /// <summary>The build's <c>UpdatedAt</c> the suggestion was made against. Approval applies it only if the build still has it.</summary>
+        /// <summary>
+        /// The build's <c>UpdatedAt</c> the suggestion was made against. A suggestion without <see cref="BaseSnapshot"/>
+        /// is applied only if the build still has it.
+        /// </summary>
         public DateTime BaseUpdatedAt { get; set; }
 
         /// <summary>The proposed build as <c>BuildSnapshot</c> JSON, the shape a version stores, stored as <c>jsonb</c>.</summary>
         [Required]
         public required string Snapshot { get; set; }
+
+        /// <summary>
+        /// The build as it was when the suggestion was made, as <c>BuildSnapshot</c> JSON in <c>jsonb</c>. The fields
+        /// where <see cref="Snapshot"/> differs from it are the fields the suggestion changes, and approval applies only
+        /// those. Null for a suggestion made before it was stored, which is approved as a whole.
+        /// </summary>
+        public string? BaseSnapshot { get; set; }
 
         [Required]
         [MaxLength(MaxReasonLength)]

@@ -336,6 +336,10 @@ namespace altinnendata_api.Models
                 .HasColumnType("jsonb");
 
             modelBuilder.Entity<BuildSuggestion>()
+                .Property(s => s.BaseSnapshot)
+                .HasColumnType("jsonb");
+
+            modelBuilder.Entity<BuildSuggestion>()
                 .HasIndex(s => new { s.Status, s.CreatedAt });
 
             modelBuilder.Entity<BuildSuggestion>()

@@ -68,15 +68,22 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         return result.Value!;
     }
 
+    /// <summary>
+    /// Stores a suggestion as suggest_build_change does, with the build as it is now as its base. A
+    /// <paramref name="legacy"/> suggestion has no base snapshot, like one made before it was stored.
+    /// </summary>
     private static async Task<int> SuggestAsync(ApplicationDbContext db, BuildAdminDto build, CreateBuildDto proposed,
-        string status = BuildSuggestionStatus.Pending, DateTime? decidedAt = null, DateTime? baseUpdatedAt = null)
+        string status = BuildSuggestionStatus.Pending, DateTime? decidedAt = null, DateTime? baseUpdatedAt = null,
+        bool legacy = false)
     {
         var snapshot = BuildSnapshot.FromInput(proposed);
+        var current = await CurrentAsync(db, build.Id);
         var suggestion = new BuildSuggestion
         {
             PcBuildId = build.Id,
             BaseUpdatedAt = baseUpdatedAt ?? build.UpdatedAt,
             Snapshot = JsonSerializer.Serialize(snapshot, ContentVersionService.SnapshotOptions),
+            BaseSnapshot = legacy ? null : JsonSerializer.Serialize(current, ContentVersionService.SnapshotOptions),
             Reason = "Prisen er for høy",
             ClientName = "Claude",
             CreatedByUserId = "admin-1",
@@ -88,6 +95,35 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await db.SaveChangesAsync(Ct);
         db.ChangeTracker.Clear();
         return suggestion.Id;
+    }
+
+    /// <summary>A suggestion of <paramref name="change"/> made to the build as it is now.</summary>
+    private static async Task<int> SuggestAsync(ApplicationDbContext db, BuildAdminDto build, Func<BuildSnapshot, BuildSnapshot> change) =>
+        await SuggestAsync(db, build, change(await CurrentAsync(db, build.Id)).ToInput());
+
+    /// <summary>The build as it is now, as a snapshot.</summary>
+    private static async Task<BuildSnapshot> CurrentAsync(ApplicationDbContext db, int id)
+    {
+        db.ChangeTracker.Clear();
+        return BuildSnapshot.From((await BuildQueries.FindWithGraphAsync(db, b => b.Id == id, Ct))!);
+    }
+
+    /// <summary>An admin save of <paramref name="change"/> through the form's save.</summary>
+    private static async Task EditAsync(ApplicationDbContext db, int id, Func<BuildSnapshot, BuildSnapshot> change)
+    {
+        var result = await CreateBuildService(db).UpdateAsync(id, loaded => change(BuildSnapshot.From(loaded)).ToInput(), null,
+            Admin, BuildWriteRule.Any, null, Ct);
+        Assert.True(result.Succeeded);
+        db.ChangeTracker.Clear();
+    }
+
+    private static BuildSnapshot WithCondition(BuildSnapshot s, int conditionId) =>
+        s with { Components = s.Components.Select(c => c with { ComponentConditionId = conditionId }).ToList() };
+
+    private async Task<BuildSuggestionDto> PendingOrOutdatedAsync(ApplicationDbContext db, int id)
+    {
+        var list = Assert.IsType<Ok<List<BuildSuggestionDto>>>(await BuildSuggestionEndpoints.List(Service(db), Ct)).Value!;
+        return Assert.Single(list, s => s.Id == id);
     }
 
     /// <summary>The build's own input with the price changed: a change that passes every rule.</summary>
@@ -382,12 +418,129 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task Count_leaves_out_suggestions_the_build_has_changed_since()
+    public async Task Approving_a_price_suggestion_keeps_a_condition_suggestion_pending_and_its_approval_keeps_the_new_price()
     {
         await using var db = await postgres.NewContextAsync();
         var build = await NewBuildAsync(db);
-        var fresh = await SuggestAsync(db, build, Cheaper(build));
-        var stale = await SuggestAsync(db, build, Cheaper(build), baseUpdatedAt: build.UpdatedAt.AddSeconds(-5));
+        var newCondition = await NewConditionAsync(db, "Ny");
+        var price = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
+        var condition = await SuggestAsync(db, build, s => WithCondition(s, newCondition));
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(price, Service(db), Approver, Ct)));
+        Assert.Equal(BuildSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, condition)).Status);
+
+        var detail = Assert.IsType<Ok<BuildSuggestionDetailDto>>(await BuildSuggestionEndpoints.Get(condition, Service(db), Ct)).Value!;
+        Assert.Equal((15000, 15000), (detail.Current.PriceNok, detail.Proposed.PriceNok));
+        Assert.Equal("Ny", Assert.Single(detail.Proposed.Components).Condition?.Name);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(condition, Service(db), Approver, Ct)));
+        var after = await CurrentAsync(db, build.Id);
+        Assert.Equal(15000, after.PriceNok);
+        Assert.Equal(newCondition, Assert.Single(after.Components).ComponentConditionId);
+        Assert.Equal(BuildSuggestionStatus.Approved, (await ReadSuggestionAsync(db, condition)).Status);
+    }
+
+    [Fact]
+    public async Task An_admin_edit_of_another_field_keeps_a_suggestion_pending_and_approval_applies_on_top()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var id = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
+        await EditAsync(db, build.Id, s => s with { FinnUrl = "https://www.finn.no/1", Translations = [s.Translations[0] with { Summary = "Raskere" }] });
+
+        Assert.Equal(BuildSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, id)).Status);
+        var detail = Assert.IsType<Ok<BuildSuggestionDetailDto>>(await BuildSuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
+        Assert.Equal(("https://www.finn.no/1", 15000), (detail.Proposed.FinnUrl, detail.Proposed.PriceNok));
+        Assert.Equal("Raskere", detail.Proposed.Translations.Single().Summary);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        var after = await CurrentAsync(db, build.Id);
+        Assert.Equal((15000, "https://www.finn.no/1", "Raskere"), (after.PriceNok, after.FinnUrl, after.Translations.Single().Summary));
+    }
+
+    [Fact]
+    public async Task An_admin_edit_of_the_same_field_makes_a_suggestion_outdated()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var id = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
+        await EditAsync(db, build.Id, s => s with { PriceNok = 17000 });
+
+        var listed = await PendingOrOutdatedAsync(db, id);
+
+        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Changed), (listed.Status, listed.OutdatedReason));
+        Assert.Equal(17000, (await ReadBuildAsync(db, build.Id)).PriceNok);
+    }
+
+    [Fact]
+    public async Task A_change_to_the_english_text_keeps_a_suggestion_for_the_norwegian_text_pending()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        await EditAsync(db, build.Id, s => s with { Translations = [.. s.Translations, new BuildSnapshotTranslation("en", "Gaming PC", "Fast", "English")] });
+        var id = await SuggestAsync(db, build, s => s with { Translations = [s.Translations[0] with { Summary = "Veldig rask" }, s.Translations[1]] });
+        await EditAsync(db, build.Id, s => s with { Translations = [s.Translations[0], s.Translations[1] with { Summary = "Very fast" }] });
+
+        Assert.Equal(BuildSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, id)).Status);
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        var after = await CurrentAsync(db, build.Id);
+        Assert.Equal(["Veldig rask", "Very fast"], after.Translations.Select(t => t.Summary));
+    }
+
+    [Fact]
+    public async Task Approving_a_suggestion_whose_change_is_already_in_place_marks_it_outdated_and_writes_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var same = await SuggestAsync(db, build, s => s);
+        var versionsBefore = (await VersionsOf(db, build.Id)).Count;
+
+        var result = await BuildSuggestionEndpoints.Approve(same, Service(db), Approver, Ct);
+
+        Assert.Equal("suggestionOutdated", Code(result));
+        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, same)).OutdatedReason);
+        Assert.Equal(versionsBefore, (await VersionsOf(db, build.Id)).Count);
+        Assert.Equal(build.UpdatedAt, (await ReadBuildAsync(db, build.Id)).UpdatedAt, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task A_suggestion_whose_value_the_admin_set_by_hand_shows_as_outdated()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var id = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
+        await EditAsync(db, build.Id, s => s with { PriceNok = 15000 });
+
+        Assert.Equal("suggestionOutdated", Code(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, id)).OutdatedReason);
+    }
+
+    [Fact]
+    public async Task An_old_suggestion_without_a_base_is_outdated_by_any_save_and_approved_as_a_whole()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var stale = await SuggestAsync(db, build, Cheaper(build), legacy: true);
+        await EditAsync(db, build.Id, s => s with { FinnUrl = "https://www.finn.no/1" });
+
+        Assert.Equal("suggestionOutdated", Code(await BuildSuggestionEndpoints.Approve(stale, Service(db), Approver, Ct)));
+        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, stale)).OutdatedReason);
+
+        var current = await ReadBuildAsync(db, build.Id);
+        var fresh = await SuggestAsync(db, build, Cheaper(build), baseUpdatedAt: current.UpdatedAt, legacy: true);
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(fresh, Service(db), Approver, Ct)));
+        // The whole snapshot is saved, so the FINN link the admin added is gone again.
+        var after = await ReadBuildAsync(db, build.Id);
+        Assert.Equal((15000, null), (after.PriceNok, after.FinnUrl));
+    }
+
+    [Fact]
+    public async Task Count_leaves_out_old_suggestions_the_build_has_changed_since()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var fresh = await SuggestAsync(db, build, Cheaper(build), legacy: true);
+        var stale = await SuggestAsync(db, build, Cheaper(build), baseUpdatedAt: build.UpdatedAt.AddSeconds(-5), legacy: true);
 
         var result = Assert.IsType<Ok<BuildSuggestionCountDto>>(await BuildSuggestionEndpoints.Count(Service(db), Ct));
 
