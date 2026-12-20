@@ -8,17 +8,15 @@ using Xunit;
 
 namespace altinnendata_api.Tests;
 
-/// <summary>Content versions: numbering, the item lock, pruning past 50, the caller's transaction and the images a kept version holds.</summary>
+/// <summary>Content versions: numbering, the item lock, pruning past 50, and the images a kept version holds.</summary>
 [Collection("postgres")]
 public class ContentVersionTests(PostgresDatabase postgres) : TestBase
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly ChangeSource Admin = ChangeSource.Admin("admin-1");
 
-    private static ContentVersionService ServiceOn(ApplicationDbContext db) => ServiceWith(db, CreateImageService(db));
-
-    private static ContentVersionService ServiceWith(ApplicationDbContext db, IContentImageService images, ListLogger<ContentVersionService>? logger = null) =>
-        new(db, images, TimeProvider.System, logger ?? new ListLogger<ContentVersionService>());
+    private static ContentVersionService ServiceOn(ApplicationDbContext db) =>
+        new(db, CreateImageService(db), TimeProvider.System, new ListLogger<ContentVersionService>());
 
     /// <summary>The caller's sequence: transaction, lock, add, save, commit. Returns the number it got.</summary>
     private static async Task<int> Record(
@@ -180,67 +178,21 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task AFailedCallerSave_LeavesNoVersion()
+    public async Task AFailedImageCleanup_IsLogged_NotThrown()
     {
         await using var db = await postgres.NewContextAsync();
-        var service = ServiceOn(db);
-        await using var other = postgres.NewContextOn(db);
-        var taken = await NewImageAsync(other);
-
-        await Assert.ThrowsAsync<DbUpdateException>(() => service.RunVersionedAsync(
-            "article", 6, "update", Admin, "Edited",
-            _ => Task.FromResult(new VersionSnapshot(new { title = "Before" }, [])),
-            _ =>
-            {
-                db.ContentImages.Add(new ContentImage { Id = taken, FileName = "a.png", ContentType = "image/png", StoredPath = "a.png" });
-                return Task.FromResult(new VersionedChange<int>(1, []));
-            },
-            Ct));
-
-        await using var read = postgres.NewContextOn(db);
-        Assert.Equal(0, await read.ContentVersions.CountAsync(Ct));
-    }
-
-    [Fact]
-    public async Task RunVersioned_SavesTheVersionAndTheChangeTogether_AndKeepsImagesAVersionHolds()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var dropped = await NewImageAsync(db);
-        var service = ServiceOn(db);
-
-        var result = await service.RunVersionedAsync(
-            "faq", 8, "update", Admin, "Edited",
-            _ => Task.FromResult(new VersionSnapshot(new { title = "Before" }, [dropped])),
-            _ => Task.FromResult(new VersionedChange<string>("ok", [dropped])),
-            Ct);
-
-        Assert.Equal("ok", result);
-        Assert.Equal(1, await db.ContentVersions.CountAsync(Ct));
-        Assert.True(await db.ContentImages.AnyAsync(i => i.Id == dropped, Ct));
-    }
-
-
-    [Fact]
-    public async Task AFailedImageCleanup_DoesNotFailTheCommittedSave()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var image = await NewImageAsync(db);
         var images = new Mock<IContentImageService>();
         images.Setup(i => i.DeleteOrphansAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new IOException("disk gone"));
         var logger = new ListLogger<ContentVersionService>();
+        var service = new ContentVersionService(db, images.Object, TimeProvider.System, logger);
 
-        var result = await ServiceWith(db, images.Object, logger).RunVersionedAsync(
-            "faq", 9, "update", Admin, "Edited",
-            _ => Task.FromResult(new VersionSnapshot(new { title = "Before" }, [])),
-            _ => Task.FromResult(new VersionedChange<string>("ok", [image])),
-            Ct);
+        await service.CleanUpImagesAsync("faq", 9, ["a", "a"]);
 
-        Assert.Equal("ok", result);
-        Assert.Equal(1, await db.ContentVersions.CountAsync(v => v.EntityId == 9, Ct));
         Assert.Contains(logger.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Error && e.Exception is IOException);
-        images.Verify(i => i.DeleteOrphansAsync(It.IsAny<IEnumerable<string>>(), CancellationToken.None), Times.Once);
+        images.Verify(i => i.DeleteOrphansAsync(It.Is<IEnumerable<string>>(ids => ids.SequenceEqual(new[] { "a" })), CancellationToken.None), Times.Once);
     }
+
     [Fact]
     public async Task TheSummary_IsTrimmedOnATextElementBoundary()
     {

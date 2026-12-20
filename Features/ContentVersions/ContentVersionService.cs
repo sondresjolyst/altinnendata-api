@@ -7,23 +7,14 @@ using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.ContentVersions
 {
-    /// <summary>The state of an item before a change: the snapshot to store and the images it refers to.</summary>
-    public sealed record VersionSnapshot(object Snapshot, IReadOnlyCollection<string> ImageIds);
-
-    /// <summary>What a versioned change produced: the result for the caller and the images the change dropped.</summary>
-    public sealed record VersionedChange<T>(T Result, IReadOnlyCollection<string> DroppedImageIds);
-
     /// <summary>
     /// Stores versions of an article or FAQ item and keeps the newest <see cref="KeepPerItem"/> of each.
-    /// A version lives in the same transaction as the change it belongs to. The sequence is:
-    /// begin a transaction, <see cref="LockAsync"/>, <see cref="AddAsync"/>, change the item, one SaveChanges, commit,
-    /// then <c>DeleteOrphansAsync</c> for the pruned and dropped image ids. The orphan cleanup must come after the commit.
-    /// <see cref="RunVersionedAsync{T}"/> runs that sequence.
-    /// For a create, save the new item first inside the transaction to get its id, then lock that id and add the
-    /// create version, then save again and commit.
-    /// The article and FAQ services do the same for an update: they save the item first and then lock and add,
-    /// all in one transaction. Two writers of one item can still deadlock on its rows, because the order of the
-    /// row writes inside a save is not fixed. Postgres stops one of them, and the services run it again.
+    /// A version lives in the same transaction as the change it belongs to. The article and FAQ services use this sequence:
+    /// begin a transaction, change the item and save it (row first), then <see cref="LockAsync"/> (the advisory lock),
+    /// <see cref="AddAsync"/>, save again and commit. After the commit, <see cref="CleanUpImagesAsync"/> deletes the
+    /// pruned and dropped images that nothing uses any more.
+    /// Two writers of one item can still deadlock on its rows, because the order of the row writes inside a save is
+    /// not fixed. Postgres stops one of them, and the services run it again.
     /// </summary>
     public class ContentVersionService(
         ApplicationDbContext db, IContentImageService images, TimeProvider time, ILogger<ContentVersionService> logger)
@@ -110,31 +101,6 @@ namespace altinnendata_api.Features.ContentVersions
             db.ContentVersionImages.RemoveRange(old.SelectMany(v => v.Images));
             db.ContentVersions.RemoveRange(old);
             return pruned;
-        }
-
-        /// <summary>
-        /// Runs the whole sequence for one change. <paramref name="capture"/> reads the item as it is now,
-        /// <paramref name="mutate"/> changes it without saving. The version, the change and the prune save together.
-        /// The context must not be in a transaction already.
-        /// </summary>
-        public async Task<T> RunVersionedAsync<T>(
-            string entityType, int entityId, string action, ChangeSource source, string summary,
-            Func<CancellationToken, Task<VersionSnapshot>> capture,
-            Func<CancellationToken, Task<VersionedChange<T>>> mutate,
-            CancellationToken ct)
-        {
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            await LockAsync(entityType, entityId, ct);
-
-            var before = await capture(ct);
-            var pruned = await AddAsync(entityType, entityId, action, before.Snapshot, before.ImageIds, source, summary, ct);
-            var change = await mutate(ct);
-
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-
-            await CleanUpImagesAsync(entityType, entityId, pruned.Concat(change.DroppedImageIds));
-            return change.Result;
         }
 
         /// <summary>
