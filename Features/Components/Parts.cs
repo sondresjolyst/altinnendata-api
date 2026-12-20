@@ -5,6 +5,11 @@ using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Components
 {
+    public enum PartCreateStatus { Created, Duplicate, UnknownCategory, UnknownManufacturer }
+
+    /// <summary>The outcome of creating a part. The id is the new part, or the existing one for a duplicate.</summary>
+    public record PartCreateResult(PartCreateStatus Status, int? Id);
+
     /// <summary>Create / update / delete a catalog part, and list parts filtered by category.</summary>
     public static class Parts
     {
@@ -31,17 +36,35 @@ namespace altinnendata_api.Features.Components
 
         public static async Task<IResult> Create(PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
+            var created = await CreateCoreAsync(body, db, ct);
+            return created.Status switch
+            {
+                PartCreateStatus.UnknownCategory => TypedResults.Problem("Unknown category.", statusCode: StatusCodes.Status400BadRequest),
+                PartCreateStatus.UnknownManufacturer => TypedResults.Problem("Unknown manufacturer.", statusCode: StatusCodes.Status400BadRequest),
+                PartCreateStatus.Duplicate => TypedResults.Problem("That part already exists in this category.", statusCode: StatusCodes.Status409Conflict),
+                _ => TypedResults.Ok(ToDto(await LoadAsync(created.Id!.Value, db, ct)))
+            };
+        }
+
+        /// <summary>
+        /// Creates a part from validated input, unless the category or manufacturer is unknown or a part with the same
+        /// category, manufacturer and name (any case) exists. Shared by admin and the MCP catalog tool.
+        /// </summary>
+        public static async Task<PartCreateResult> CreateCoreAsync(PartInput body, ApplicationDbContext db, CancellationToken ct)
+        {
             if (!await db.ComponentCategories.AnyAsync(c => c.Id == body.CategoryId, ct))
-                return TypedResults.Problem("Unknown category.", statusCode: StatusCodes.Status400BadRequest);
+                return new(PartCreateStatus.UnknownCategory, null);
 
             if (body.ManufacturerId.HasValue && !await db.ComponentManufacturers.AnyAsync(m => m.Id == body.ManufacturerId, ct))
-                return TypedResults.Problem("Unknown manufacturer.", statusCode: StatusCodes.Status400BadRequest);
+                return new(PartCreateStatus.UnknownManufacturer, null);
 
             var name = body.Name.Trim();
-            var duplicate = await db.ComponentParts.AnyAsync(
-                p => p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower(), ct);
-            if (duplicate)
-                return TypedResults.Problem("That part already exists in this category.", statusCode: StatusCodes.Status409Conflict);
+            var duplicateId = await db.ComponentParts
+                .Where(p => p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower())
+                .Select(p => (int?)p.Id)
+                .FirstOrDefaultAsync(ct);
+            if (duplicateId != null)
+                return new(PartCreateStatus.Duplicate, duplicateId);
 
             var part = new ComponentPart
             {
@@ -54,8 +77,7 @@ namespace altinnendata_api.Features.Components
 
             db.ComponentParts.Add(part);
             await db.SaveChangesAsync(ct);
-
-            return TypedResults.Ok(ToDto(await LoadAsync(part.Id, db, ct)));
+            return new(PartCreateStatus.Created, part.Id);
         }
 
         public static async Task<IResult> Update(int id, PartInput body, ApplicationDbContext db, CancellationToken ct)

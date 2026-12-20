@@ -20,14 +20,24 @@ namespace altinnendata_api.Features.Components
 
         public static async Task<IResult> Create(ManufacturerInput body, ApplicationDbContext db, CancellationToken ct)
         {
-            var name = body.Name.Trim();
+            var (manufacturer, _) = await CreateCoreAsync(body.Name, db, ct);
+            return TypedResults.Ok(new ManufacturerDto(manufacturer.Id, manufacturer.Name));
+        }
+
+        /// <summary>
+        /// Returns the manufacturer with this name (any case), creating it when there is none. Shared by admin and the
+        /// MCP catalog tool.
+        /// </summary>
+        public static async Task<(ComponentManufacturer Manufacturer, bool Existing)> CreateCoreAsync(string rawName, ApplicationDbContext db, CancellationToken ct)
+        {
+            var name = rawName.Trim();
             var existing = await db.ComponentManufacturers.FirstOrDefaultAsync(m => m.Name.ToLower() == name.ToLower(), ct);
-            if (existing != null) return TypedResults.Ok(new ManufacturerDto(existing.Id, existing.Name));
+            if (existing != null) return (existing, true);
 
             var manufacturer = new ComponentManufacturer { Name = name };
             db.ComponentManufacturers.Add(manufacturer);
             await db.SaveChangesAsync(ct);
-            return TypedResults.Ok(new ManufacturerDto(manufacturer.Id, manufacturer.Name));
+            return (manufacturer, false);
         }
 
         public static async Task<IResult> Rename(int id, ManufacturerInput body, ApplicationDbContext db, CancellationToken ct)
