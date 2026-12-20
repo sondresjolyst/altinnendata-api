@@ -216,12 +216,8 @@ namespace altinnendata_api.Models
                 .HasForeignKey(b => b.HeldByOrderId)
                 .OnDelete(DeleteBehavior.SetNull);
 
-            // The home page sections keep their existing table, which holds one page per locale.
-            modelBuilder.AddAppKitPageSections(o =>
-            {
-                o.TableName = "HomePageContents";
-                o.KeyColumn = false;
-            });
+            // The page sections keep the table the home page started in, with one row per page key and locale.
+            modelBuilder.AddAppKitPageSections(o => o.TableName = "HomePageContents");
 
             modelBuilder.Entity<PcBuild>()
                 .HasIndex(b => b.Slug)
