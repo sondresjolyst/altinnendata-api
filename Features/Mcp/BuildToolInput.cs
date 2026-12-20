@@ -1,0 +1,67 @@
+using FluentValidation;
+using altinnendata_api.Features.Builds;
+using altinnendata_api.Models;
+
+namespace altinnendata_api.Features.Mcp
+{
+    /// <summary>An image on a build, given as an existing image id or as a URL to import. Exactly one must be set.</summary>
+    public sealed record BuildImageRef(string? Id, string? Url)
+    {
+        public bool IsValid => string.IsNullOrWhiteSpace(Id) != string.IsNullOrWhiteSpace(Url);
+    }
+
+    /// <summary>
+    /// A partial edit of a build. A null field keeps the current value. A given list replaces the whole list.
+    /// </summary>
+    public sealed class BuildToolInput
+    {
+        public string? Category { get; set; }
+        public string? Availability { get; set; }
+        public int? BuildClassId { get; set; }
+        public int? PriceNok { get; set; }
+        public DateOnly? BuiltOn { get; set; }
+        public DateOnly? SoldOn { get; set; }
+        public string? FinnUrl { get; set; }
+        public bool? Published { get; set; }
+        public int? SortOrder { get; set; }
+        public List<BuildTranslationInput>? Translations { get; set; }
+        public List<BuildComponentInput>? Components { get; set; }
+        public List<BuildImageRef>? Images { get; set; }
+
+        /// <summary>
+        /// The current build with this input laid over it. <paramref name="resolvedImageIds"/> is the final ordered image
+        /// id list when <see cref="Images"/> was given and is ignored otherwise. The result is not validated.
+        /// </summary>
+        public CreateBuildDto MergeOnto(PcBuild current, IReadOnlyList<string> resolvedImageIds)
+        {
+            var dto = BuildSnapshot.From(current).ToInput();
+
+            if (Category is not null) dto.Category = Category;
+            if (Availability is not null) dto.Availability = Availability;
+            if (BuildClassId is not null) dto.BuildClassId = BuildClassId;
+            if (PriceNok is not null) dto.PriceNok = PriceNok;
+            if (BuiltOn is not null) dto.BuiltOn = BuiltOn;
+            if (SoldOn is not null) dto.SoldOn = SoldOn;
+            if (FinnUrl is not null) dto.FinnUrl = FinnUrl;
+            if (Published is not null) dto.Published = Published.Value;
+            if (SortOrder is not null) dto.SortOrder = SortOrder.Value;
+
+            if (Translations is not null) dto.Translations = [.. Translations];
+            if (Components is not null) dto.Components = [.. Components];
+            if (Images is not null) dto.ImageIds = [.. resolvedImageIds];
+
+            return dto;
+        }
+    }
+
+    public sealed class BuildToolInputValidator : AbstractValidator<BuildToolInput>
+    {
+        public BuildToolInputValidator()
+        {
+            RuleForEach(x => x.Images)
+                .Must(i => i.IsValid)
+                .WithMessage("An image needs exactly one of id or url.")
+                .When(x => x.Images is not null);
+        }
+    }
+}
