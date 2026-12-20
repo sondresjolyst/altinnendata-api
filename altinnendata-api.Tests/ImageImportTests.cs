@@ -69,7 +69,7 @@ public class ImageImportTests : TestBase
     {
         var (import, handler, db) = Create(_ => Image(Png));
 
-        var result = await import.FromUrlAsync("https://example.com/pics/cat.png", "u1", default);
+        var result = await import.FromUrlAsync("https://example.com/pics/cat.png", "u1", TestContext.Current.CancellationToken);
 
         Assert.Null(result.Error);
         Assert.NotNull(result.Image);
@@ -87,7 +87,7 @@ public class ImageImportTests : TestBase
     {
         var (import, handler, _) = Create(_ => Image(Png));
 
-        var result = await import.FromUrlAsync(url, null, default);
+        var result = await import.FromUrlAsync(url, null, TestContext.Current.CancellationToken);
 
         Assert.Null(result.Image);
         Assert.Equal("The image URL must use https.", result.Error);
@@ -104,7 +104,7 @@ public class ImageImportTests : TestBase
     {
         var (import, handler, _) = Create(_ => Image(Png));
 
-        var result = await import.FromUrlAsync(url, null, default);
+        var result = await import.FromUrlAsync(url, null, TestContext.Current.CancellationToken);
 
         Assert.Null(result.Image);
         Assert.Equal("The image URL is not valid.", result.Error);
@@ -123,7 +123,7 @@ public class ImageImportTests : TestBase
     {
         var (import, handler, _) = Create(_ => Image(Png));
 
-        var result = await import.FromUrlAsync(url, null, default);
+        var result = await import.FromUrlAsync(url, null, TestContext.Current.CancellationToken);
 
         Assert.Null(result.Image);
         Assert.Equal("The image URL must point to a public address.", result.Error);
@@ -137,7 +137,7 @@ public class ImageImportTests : TestBase
     {
         var (import, handler, db) = Create(r => r.RequestUri!.Host == "example.com" ? Redirect(target) : Image(Png));
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Null(result.Image);
         Assert.Equal("The image URL must point to a public address.", result.Error);
@@ -150,7 +150,7 @@ public class ImageImportTests : TestBase
     {
         var (import, handler, _) = Create(_ => Redirect("http://example.com/b.png"));
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image URL must use https.", result.Error);
         Assert.Single(handler.Requests);
@@ -161,11 +161,11 @@ public class ImageImportTests : TestBase
     {
         var hops = 0;
         var (import, handler, _) = Create(_ => hops++ < 2 ? Redirect($"https://example.com/{hops}.png") : Image(Png));
-        Assert.Null((await import.FromUrlAsync("https://example.com/a.png", null, default)).Error);
+        Assert.Null((await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken)).Error);
         Assert.Equal(3, handler.Requests.Count);
 
         var (looping, loopHandler, _) = Create(_ => Redirect("https://example.com/again.png"));
-        var result = await looping.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await looping.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Null(result.Image);
         Assert.Equal("The image URL redirected too many times.", result.Error);
@@ -177,7 +177,7 @@ public class ImageImportTests : TestBase
     {
         var (import, _, db) = Create(_ => Image("<html></html>"u8.ToArray(), "text/html"));
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The file is not an image.", result.Error);
         Assert.Empty(db.ContentImages);
@@ -188,7 +188,7 @@ public class ImageImportTests : TestBase
     {
         var (import, _, db) = Create(_ => Image("this is plain text"u8.ToArray(), "image/png"));
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Null(result.Image);
         Assert.Equal("The file is not an image.", result.Error);
@@ -206,7 +206,7 @@ public class ImageImportTests : TestBase
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         });
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image is larger than 15 MB.", result.Error);
         Assert.Empty(db.ContentImages);
@@ -224,7 +224,7 @@ public class ImageImportTests : TestBase
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         });
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image is larger than 15 MB.", result.Error);
         Assert.False(read);
@@ -234,7 +234,7 @@ public class ImageImportTests : TestBase
     public async Task UsesTheStoresLowerLimitAndNamesIt()
     {
         var (streamed, _, _) = Create(_ => Image(new byte[3 * 1024 * 1024 + 1]), limit: 3 * 1024 * 1024);
-        Assert.Equal("The image is larger than 3 MB.", (await streamed.FromUrlAsync("https://example.com/a.png", null, default)).Error);
+        Assert.Equal("The image is larger than 3 MB.", (await streamed.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken)).Error);
 
         var read = false;
         var (declared, _, _) = Create(_ =>
@@ -244,7 +244,7 @@ public class ImageImportTests : TestBase
             content.Headers.ContentLength = 2 * 1024 * 1024 + 1;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         }, limit: 2 * 1024 * 1024);
-        Assert.Equal("The image is larger than 2 MB.", (await declared.FromUrlAsync("https://example.com/a.png", null, default)).Error);
+        Assert.Equal("The image is larger than 2 MB.", (await declared.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken)).Error);
         Assert.False(read);
     }
 
@@ -253,7 +253,7 @@ public class ImageImportTests : TestBase
     {
         var (import, _, db) = Create(_ => Image(new byte[5 * 1024 * 1024 + 1]), limit: new AppKitContentImagesOptions().MaxImageBytes);
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image is larger than 5 MB.", result.Error);
         Assert.Empty(db.ContentImages);
@@ -268,7 +268,7 @@ public class ImageImportTests : TestBase
         var handler = new StubHandler((_, _) => Task.FromResult(Image(Png)));
         var import = new ImageImport(new StubFactory(handler), images.Object, Limit(ImageImport.MaxBytes), NullLogger<ImageImport>.Instance);
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image is larger than 15 MB.", result.Error);
     }
@@ -282,7 +282,7 @@ public class ImageImportTests : TestBase
             return Image(Png);
         });
 
-        Assert.Null((await import.FromUrlAsync("https://example.com/a.png", null, default)).Error);
+        Assert.Null((await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken)).Error);
         Assert.Single(handler.Requests);
     }
 
@@ -291,7 +291,7 @@ public class ImageImportTests : TestBase
     {
         var (import, _, _) = Create(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image could not be downloaded.", result.Error);
     }
@@ -301,7 +301,7 @@ public class ImageImportTests : TestBase
     {
         var (import, _, _) = Create((_, _) => throw new HttpRequestException("boom"));
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image could not be downloaded.", result.Error);
     }
@@ -316,7 +316,7 @@ public class ImageImportTests : TestBase
         });
         import.Timeout = TimeSpan.FromMilliseconds(100);
 
-        var result = await import.FromUrlAsync("https://example.com/a.png", null, default);
+        var result = await import.FromUrlAsync("https://example.com/a.png", null, TestContext.Current.CancellationToken);
 
         Assert.Equal("The image took too long to download.", result.Error);
     }
@@ -359,7 +359,7 @@ public class ImageImportTests : TestBase
             var import = new ImageImport(
                 provider.GetRequiredService<IHttpClientFactory>(), CreateImageService(db), Limit(ImageImport.MaxBytes), NullLogger<ImageImport>.Instance);
 
-            var result = await import.FromUrlAsync($"https://localhost:{port}/a.png", null, default);
+            var result = await import.FromUrlAsync($"https://localhost:{port}/a.png", null, TestContext.Current.CancellationToken);
 
             Assert.Null(result.Image);
             Assert.Equal("The image could not be downloaded.", result.Error);
