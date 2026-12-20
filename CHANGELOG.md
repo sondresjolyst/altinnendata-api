@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.24.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.23.0...v1.24.0) (2026-12-20)
+
+
+### Features
+
+* **mcp:** let the assistant draft computers and suggest changes for approval ([#229](https://github.com/sondresjolyst/altinnendata-api/issues/229)) ([b90337e](https://github.com/sondresjolyst/altinnendata-api/commit/b90337e641d3c566a0194b8fb51da959f665897f))
+
+
+### Bug Fixes
+
+* **builds:** keep computer suggestions for other fields pending after an approval ([#231](https://github.com/sondresjolyst/altinnendata-api/issues/231)) ([e4728d5](https://github.com/sondresjolyst/altinnendata-api/commit/e4728d5a2f6527adcbb4bd3191eead5a53b75212))
+
 ## [1.23.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.22.0...v1.23.0) (2026-12-20)
 
 
