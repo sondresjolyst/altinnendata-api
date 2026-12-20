@@ -197,7 +197,7 @@ namespace altinnendata_api
 
             app.UseRouting();
             app.UseCors("AllowAllOrigins");
-            // Before authentication, because OpenIddict answers the token endpoint and the metadata there.
+            // Before authentication, because OpenIddict answers the token endpoint there and the MCP challenge ends the request there.
             app.UseAppKitRateLimiting();
             app.UseAuthentication();
             app.UseAuthorization();

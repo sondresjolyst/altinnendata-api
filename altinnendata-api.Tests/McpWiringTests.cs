@@ -105,6 +105,8 @@ public class McpWiringTests : IClassFixture<BadRequestsTests.ApiFactory>
     [InlineData("POST", "/oauth/token", 10)]
     [InlineData("GET", "/oauth/login", 10)]
     [InlineData("POST", "/oauth/login", 10)]
+    [InlineData("GET", "/oauth/authorize", 30)]
+    [InlineData("POST", "/oauth/consent", 30)]
     [InlineData("POST", "/mcp", 120)]
     public async Task RateLimit_AppliesPerClient(string method, string path, int limit)
     {
