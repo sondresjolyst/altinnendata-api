@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.23.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.22.0...v1.23.0) (2026-12-20)
+
+
+### Features
+
+* **content:** serve an about page next to the home page sections ([#226](https://github.com/sondresjolyst/altinnendata-api/issues/226)) ([302b5aa](https://github.com/sondresjolyst/altinnendata-api/commit/302b5aacb59c9a35daef7dd64ad76fc9ad0b80e7))
+
 ## [1.22.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.21.0...v1.22.0) (2026-12-20)
 
 
