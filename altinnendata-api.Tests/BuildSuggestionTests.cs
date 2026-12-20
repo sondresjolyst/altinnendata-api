@@ -211,6 +211,46 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Approve_records_the_held_reason_for_a_hold_placed_after_its_own_check()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var id = await SuggestAsync(db, build, Cheaper(build));
+        var order = NewOrder(build.Id);
+        db.Orders.Add(order);
+        await db.SaveChangesAsync(Ct);
+        // The checkout holds the build right after approve has checked for a hold, before the save locks the row.
+        await using var approving = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(db.Database.GetConnectionString())
+            .AddInterceptors(new AfterQueryContaining("\"HeldByOrderId\" IS NOT NULL", async () =>
+            {
+                await using var checkout = postgres.NewContextOn(db);
+                Assert.True(await BuildHold.TryHoldAsync(checkout, build.Id, order.Id, 1, Ct));
+            }))
+            .Options);
+
+        var result = await BuildSuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
+
+        Assert.Equal("suggestionOutdated", Code(result));
+        Assert.Equal(order.Id, (await ReadBuildAsync(db, build.Id)).HeldByOrderId);
+        Assert.Equal(BuildSuggestionService.HeldReason, (await ReadSuggestionAsync(db, id)).OutdatedReason);
+    }
+
+    /// <summary>Runs <paramref name="change"/> once, right after the first query whose text contains <paramref name="text"/>.</summary>
+    private sealed class AfterQueryContaining(string text, Func<Task> change) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _ran;
+
+        public override async ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            System.Data.Common.DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains(text, StringComparison.Ordinal) && Interlocked.Exchange(ref _ran, 1) == 0) await change();
+            return result;
+        }
+    }
+
+    [Fact]
     public async Task Approve_of_a_snapshot_that_fails_the_for_sale_rule_returns_400_and_stays_pending()
     {
         await using var db = await postgres.NewContextAsync();

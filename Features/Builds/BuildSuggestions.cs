@@ -105,8 +105,13 @@ namespace altinnendata_api.Features.Builds
             if (result.Succeeded) return await DoneAsync(id, ct);
             if (result.NotFound) return new SuggestionResult(SuggestionOutcome.NotFound);
             if (result.Error == BuildService.HeldMessage) return await MarkOutdatedAsync(id, HeldReason, userId, ct);
-            // A conflict is a stale build, or another decision that claimed the suggestion first.
-            if (result.Conflict != null) return await MarkOutdatedAsync(id, ChangedReason, userId, ct);
+            // A conflict is a stale build, or another decision that claimed the suggestion first. A hold placed after
+            // the check above also moves UpdatedAt, so the build is read again for the reason.
+            if (result.Conflict != null)
+            {
+                var held = await db.PcBuilds.AnyAsync(b => b.Id == suggestion.PcBuildId && b.HeldByOrderId != null, ct);
+                return await MarkOutdatedAsync(id, held ? HeldReason : ChangedReason, userId, ct);
+            }
             if (result.ValidationErrors != null)
                 return new SuggestionResult(SuggestionOutcome.Invalid, Errors: result.ValidationErrors);
             return new SuggestionResult(SuggestionOutcome.Failed, Message: result.Error ?? "The suggestion could not be approved.");

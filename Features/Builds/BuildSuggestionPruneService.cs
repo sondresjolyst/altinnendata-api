@@ -66,7 +66,7 @@ namespace altinnendata_api.Features.Builds
                 if (deleted > 0)
                     log.LogInformation("Deleted {Count} decided build suggestions older than {Days} days", deleted, BuildSuggestionPrune.KeepFor.TotalDays);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 log.LogError(ex, "Deleting old build suggestions failed, it is tried again tomorrow");
             }

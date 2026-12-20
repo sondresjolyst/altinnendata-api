@@ -42,6 +42,11 @@ namespace altinnendata_api.Features.Mcp
 
         public const string DraftSuggestionMessage = "This computer is a draft. Use update_build_draft.";
 
+        public const int MaxPendingSuggestions = 10;
+
+        public static readonly string TooManySuggestions =
+            $"This computer already has {MaxPendingSuggestions} suggestions waiting for the owner. Wait until the owner has handled them.";
+
         public const string ReasonMissing = "Give a reason for the change. The owner reads it before approving.";
 
         public static readonly string ReasonTooLong = $"The reason is too long (max {BuildSuggestion.MaxReasonLength} characters).";
@@ -160,6 +165,8 @@ namespace altinnendata_api.Features.Mcp
             if (current.HeldByOrderId != null) return ToolResults.Error(BuildService.HeldMessage);
             if (await BuildService.IsMcpDraftAsync(db, current, ct)) return ToolResults.Error(DraftSuggestionMessage);
             if (!BuildService.SameMillisecond(updatedAt.Value, current.UpdatedAt)) return ToolResults.Error(ToolErrors.Changed);
+            if (await db.BuildSuggestions.CountAsync(s => s.PcBuildId == id && s.Status == BuildSuggestionStatus.Pending, ct) >= MaxPendingSuggestions)
+                return ToolResults.Error(TooManySuggestions);
 
             var source = await caller.SourceAsync(request.User, ct);
             var failures = new List<string>();

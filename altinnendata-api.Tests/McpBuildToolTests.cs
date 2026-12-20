@@ -582,6 +582,34 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
+    public async Task Suggest_on_a_build_with_10_pending_suggestions_is_refused_before_any_download()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        await using (var db = host.NewDb())
+        {
+            var updatedAt = (await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == id, Ct)).UpdatedAt;
+            for (var i = 0; i < 10; i++)
+                db.BuildSuggestions.Add(new BuildSuggestion
+                {
+                    PcBuildId = id, BaseUpdatedAt = updatedAt, Snapshot = "{}", Reason = $"Forslag {i}", ClientName = "Claude"
+                });
+            db.BuildSuggestions.Add(new BuildSuggestion
+            {
+                PcBuildId = id, BaseUpdatedAt = updatedAt, Snapshot = "{}", Reason = "Avvist", ClientName = "Claude",
+                Status = BuildSuggestionStatus.Rejected, DecidedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync(Ct);
+        }
+        var url = $"https://images.test/full-{Guid.NewGuid():N}/ok.png";
+
+        var error = Error(await SuggestAsync(id, new { priceNok = 1, images = new[] { new { url } } }));
+
+        Assert.Equal("This computer already has 10 suggestions waiting for the owner. Wait until the owner has handled them.", error);
+        Assert.Equal(11, (await SuggestionsAsync(id)).Count);
+        lock (host.ImageRequests) Assert.DoesNotContain(host.ImageRequests, u => u.AbsoluteUri == url);
+    }
+
+    [Fact]
     public async Task Suggest_that_fails_build_validation_returns_the_message_stores_nothing_and_drops_imported_images()
     {
         var (id, _, _) = await SeedPublishedAsync();
