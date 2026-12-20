@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261220082835_AddMcpAuthorization";
+    public override string LastMigrationId => "20261220131937_AddPageSectionsKey";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -549,6 +549,11 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
+                b.Property<string>("Key")
+                    .IsRequired()
+                    .HasMaxLength(40)
+                    .HasColumnType("character varying(40)");
+
                 b.Property<string>("Locale")
                     .IsRequired()
                     .HasMaxLength(10)
@@ -563,7 +568,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.HasIndex("Locale")
+                b.HasIndex("Key", "Locale")
                     .IsUnique();
 
                 b.ToTable("HomePageContents");

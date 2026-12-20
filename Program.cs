@@ -221,6 +221,7 @@ namespace altinnendata_api
             });
             app.MapAppKitPageSections<ApplicationDbContext>(configure: o =>
             {
+                o.Keys = ["home", "about"];
                 o.Locales = Locales.Supported;
                 o.DefaultLocale = Locales.Default;
                 o.Policy = Policies.Admin;
