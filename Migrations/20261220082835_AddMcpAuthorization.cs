@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace altinnendata_api.Migrations;
 
 /// <inheritdoc />
-public partial class _20261219205017_AddMcpAuthorization : Migration
+public partial class _20261220082835_AddMcpAuthorization : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

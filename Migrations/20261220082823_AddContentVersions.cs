@@ -7,7 +7,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace altinnendata_api.Migrations;
 
 /// <inheritdoc />
-public partial class _20261219192709_AddContentVersions : Migration
+public partial class _20261220082823_AddContentVersions : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
