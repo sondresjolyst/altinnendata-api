@@ -92,6 +92,7 @@ namespace altinnendata_api
             builder.Services.AddAppKitAuth<ApplicationDbContext>(builder.Configuration.GetSection("Jwt"));
             builder.Services.AddAppKitContentImages<ApplicationDbContext>(builder.Configuration.GetSection("Storage"));
             builder.Services.AddScoped<altinnendata_api.Features.ContentVersions.ContentVersionService>();
+            builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IAccountDataEraser<User>, altinnendata_api.Features.ContentVersions.ContentVersionUserEraser>());
             builder.Services.AddScoped<altinnendata_api.Features.Articles.ArticleService>();
             builder.Services.AddScoped<altinnendata_api.Features.Faq.FaqService>();
             builder.Services.AddHttpClient("finn")

@@ -194,6 +194,31 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task TheAccountEraser_ClearsOnlyTheDeletedUsersId()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await using (var transaction = await db.Database.BeginTransactionAsync(Ct))
+        {
+            var service = ServiceOn(db);
+            await service.LockAsync("article", 1, Ct);
+            await service.AddAsync("article", 1, "update", new { }, [], ChangeSource.Admin("gone"), "A", Ct);
+            await service.LockAsync("faq", 1, Ct);
+            await service.AddAsync("faq", 1, "update", new { }, [], ChangeSource.Mcp("gone", "Claude"), "B", Ct);
+            await service.LockAsync("article", 2, Ct);
+            await service.AddAsync("article", 2, "update", new { }, [], ChangeSource.Admin("stays"), "C", Ct);
+            await db.SaveChangesAsync(Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        await new ContentVersionUserEraser(db).EraseAsync(new User { Id = "gone", FirstName = "A", LastName = "B" }, Ct);
+
+        await using var read = postgres.NewContextOn(db);
+        var users = await read.ContentVersions.OrderBy(v => v.Summary).Select(v => new { v.Summary, v.UserId, v.ClientName }).ToListAsync(Ct);
+        Assert.Equal([("A", null), ("B", null), ("C", "stays")], users.Select(v => (v.Summary, v.UserId)));
+        Assert.Equal("Claude", users[1].ClientName);
+    }
+
+    [Fact]
     public async Task TheSummary_IsTrimmedOnATextElementBoundary()
     {
         await using var db = await postgres.NewContextAsync();

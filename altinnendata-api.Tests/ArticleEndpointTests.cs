@@ -107,6 +107,16 @@ public class ArticleEndpointTests(BadRequestsTests.ApiFactory factory) : IClassF
         }
     }
 
+    [Fact]
+    public void TheContentVersionEraser_RunsOnAccountDeletion()
+    {
+        using var scope = factory.Services.CreateScope();
+
+        var erasers = scope.ServiceProvider.GetServices<SjolystInnovation.AppKit.Auth.IAccountDataEraser<User>>();
+
+        Assert.Single(erasers.OfType<ContentVersionUserEraser>());
+    }
+
     private static ArticleInput Input(string title) =>
         new(null, false, null, [new ArticleTranslationInput("no", title, "Sammendrag",
             JsonDocument.Parse("[{\"id\":\"a\",\"type\":\"text\",\"visible\":true,\"body\":\"Hei\"}]").RootElement.Clone())]);
