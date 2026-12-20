@@ -67,23 +67,56 @@ namespace altinnendata_api.Features.Builds
         /// <summary>The suggestions with <paramref name="status"/>, or all of them, newest first.</summary>
         public async Task<List<BuildSuggestionDto>> ListAsync(string? status, CancellationToken ct)
         {
+            await MarkStaleAsync(null, ct);
             var query = db.BuildSuggestions.AsNoTracking();
             if (status != null) query = query.Where(s => s.Status == status);
             return await Project(query.OrderByDescending(s => s.CreatedAt).ThenByDescending(s => s.Id)).ToListAsync(ct);
         }
 
-        public Task<int> CountPendingAsync(CancellationToken ct) =>
-            db.BuildSuggestions.CountAsync(s => s.Status == BuildSuggestionStatus.Pending, ct);
+        public async Task<int> CountPendingAsync(CancellationToken ct)
+        {
+            await MarkStaleAsync(null, ct);
+            return await db.BuildSuggestions.CountAsync(s => s.Status == BuildSuggestionStatus.Pending, ct);
+        }
 
         public async Task<BuildSuggestionDetailDto?> GetAsync(int id, CancellationToken ct)
         {
             var suggestion = await db.BuildSuggestions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id, ct);
             if (suggestion == null) return null;
+            if (suggestion.Status == BuildSuggestionStatus.Pending)
+            {
+                await MarkStaleAsync(suggestion.PcBuildId, ct);
+                suggestion = await db.BuildSuggestions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id, ct);
+                if (suggestion == null) return null;
+            }
             var current = await BuildQueries.FindWithGraphAsync(db, b => b.Id == suggestion.PcBuildId, ct);
             if (current == null) return null;
 
             var proposed = await ProposedAsync(current, Snapshot(suggestion), ct);
             return new BuildSuggestionDetailDto(ToDto(suggestion, current), proposed, BuildMapping.ToAdmin(current));
+        }
+
+        /// <summary>
+        /// Marks the pending suggestions that can no longer be approved as outdated: those for a build an order holds,
+        /// and those for a build saved since the suggestion was made. Only the suggestions for
+        /// <paramref name="buildId"/> are checked when it is given. A suggestion decided meanwhile is left as it is.
+        /// </summary>
+        public async Task MarkStaleAsync(int? buildId, CancellationToken ct)
+        {
+            var query = db.BuildSuggestions.AsNoTracking().Where(s => s.Status == BuildSuggestionStatus.Pending);
+            if (buildId is { } only) query = query.Where(s => s.PcBuildId == only);
+            // Compared here rather than in SQL, which keeps microseconds. The pending set is small.
+            var pending = await query
+                .Select(s => new { s.Id, s.BaseUpdatedAt, s.PcBuild!.UpdatedAt, Held = s.PcBuild.HeldByOrderId != null })
+                .ToListAsync(ct);
+
+            foreach (var s in pending)
+            {
+                var reason = s.Held ? BuildSuggestionOutdatedReason.Held
+                    : !BuildService.SameMillisecond(s.BaseUpdatedAt, s.UpdatedAt) ? BuildSuggestionOutdatedReason.Changed
+                    : null;
+                if (reason != null) await DecideAsync(s.Id, BuildSuggestionStatus.Outdated, reason, null, ct);
+            }
         }
 
         public async Task<SuggestionResult> ApproveAsync(int id, ClaimsPrincipal admin, CancellationToken ct)

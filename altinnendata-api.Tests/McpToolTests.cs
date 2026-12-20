@@ -346,6 +346,8 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var tools = await client.ListToolsAsync(cancellationToken: Ct);
 
         Assert.Equal(ReadTools.Concat(WriteTools).Order(), tools.Select(t => t.Name).Order());
+        // get_build names its part list parts, and the write tools take it as components.
+        Assert.Contains("Parts map to the components input of the write tools.", tools.Single(t => t.Name == "get_build").Description);
         var create = tools.Single(t => t.Name == "create_article_draft").ProtocolTool.InputSchema.GetProperty("properties");
         Assert.Equal(
             ["coverImageUrl", "markdown", "markdownEn", "slug", "summary", "summaryEn", "title", "titleEn"],

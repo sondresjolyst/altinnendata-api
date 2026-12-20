@@ -230,6 +230,27 @@ public class ContentVersionEndpointTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Build_restore_with_a_stale_updated_at_is_409_build_changed_and_restores_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = CreateBuildService(db);
+        var build = Ok(await service.CreateAsync(new CreateBuildDto { Translations = [new BuildTranslationInput { Locale = "no", Title = "Første PC" }] }, Admin, Ct));
+        var updated = Ok(await service.UpdateAsync(build.Id, _ => new CreateBuildDto { Translations = [new BuildTranslationInput { Locale = "no", Title = "Andre PC" }] },
+            null, Admin, BuildWriteRule.Any, null, Ct));
+
+        var stale = await ContentVersionEndpoints.RestoreBuild(build.Id, 1, CreateBuildService(db), AdminUser, Ct, build.UpdatedAt);
+
+        var problem = Assert.IsType<ProblemHttpResult>(stale);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Equal("buildChanged", problem.ProblemDetails.Extensions["code"]);
+        Assert.Equal(2, Serialize(await ContentVersionEndpoints.ListVersions(ContentEntityTypes.Build, build.Id, db, Ct)).GetArrayLength());
+
+        var restored = Assert.IsType<Ok<BuildAdminDto>>(
+            await ContentVersionEndpoints.RestoreBuild(build.Id, 1, CreateBuildService(db), AdminUser, Ct, updated.UpdatedAt));
+        Assert.Equal("Første PC", restored.Value!.Translations.Single().Title);
+    }
+
+    [Fact]
     public async Task Changes_take_is_capped_and_an_unknown_type_is_400()
     {
         await using var db = await postgres.NewContextAsync();

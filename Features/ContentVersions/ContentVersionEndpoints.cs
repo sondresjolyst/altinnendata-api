@@ -65,8 +65,10 @@ namespace altinnendata_api.Features.ContentVersions
         public static async Task<IResult> RestoreFaq(int id, int number, FaqService faq, ClaimsPrincipal user, CancellationToken ct) =>
             (await faq.RestoreAsync(id, number, ChangeSource.FromAdmin(user), ct)).ToHttp(dto => TypedResults.Ok(dto));
 
-        public static async Task<IResult> RestoreBuild(int id, int number, BuildService builds, ClaimsPrincipal user, CancellationToken ct) =>
-            BuildCommands.ToHttp(await builds.RestoreAsync(id, number, ChangeSource.FromAdmin(user), ct), dto => TypedResults.Ok(dto));
+        /// <summary>A restore with <paramref name="updatedAt"/>, the form's copy of the build, is refused when the build was saved since.</summary>
+        public static async Task<IResult> RestoreBuild(int id, int number, BuildService builds, ClaimsPrincipal user, CancellationToken ct,
+            DateTime? updatedAt = null) =>
+            BuildCommands.ToHttp(await builds.RestoreAsync(id, number, ChangeSource.FromAdmin(user), ct, updatedAt), dto => TypedResults.Ok(dto));
 
         public static async Task<IResult> ListChanges(string? entityType, int? take, ApplicationDbContext db, CancellationToken ct)
         {

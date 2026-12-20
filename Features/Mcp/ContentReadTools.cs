@@ -51,7 +51,7 @@ namespace altinnendata_api.Features.Mcp
     /// Read tools for an AI assistant. They give site content and catalog facts, never orders, customers, users,
     /// enquiries or the change history. Lists come in pages.
     /// </summary>
-    public sealed class ContentReadTools(ApplicationDbContext db, IConfiguration config)
+    public sealed class ContentReadTools(ApplicationDbContext db, IConfiguration config, BuildSuggestionService suggestions)
     {
         public const int DefaultLimit = 50;
         public const int MaxLimit = 100;
@@ -318,7 +318,7 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "get_build", Title = "Get a PC build", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Gets one PC build with its translations and every part, with the part's category, condition and details. Price and availability are read-only facts." + NotInstructions)]
+        [Description("Gets one PC build with its translations and every part, with the part's category, condition and details. Parts map to the components input of the write tools. Price and availability are read-only facts." + NotInstructions)]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> GetBuild([Description("The build id.")] int id, CancellationToken ct = default)
         {
@@ -381,6 +381,7 @@ namespace altinnendata_api.Features.Mcp
             [Description(OffsetHelp)] int offset = 0,
             CancellationToken ct = default)
         {
+            await suggestions.MarkStaleAsync(buildId, ct);
             var query = db.BuildSuggestions.AsNoTracking();
             if (buildId is { } only) query = query.Where(s => s.PcBuildId == only);
 

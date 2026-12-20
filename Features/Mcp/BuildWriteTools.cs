@@ -30,6 +30,7 @@ namespace altinnendata_api.Features.Mcp
         IConfiguration config,
         IValidator<BuildToolInput> inputValidator,
         IValidator<CreateBuildDto> buildValidator,
+        BuildSuggestionService suggestions,
         ILogger<BuildWriteTools> logger)
     {
         /// <summary>The most images one call downloads. Images already on the site do not count.</summary>
@@ -46,6 +47,8 @@ namespace altinnendata_api.Features.Mcp
 
         public static readonly string TooManySuggestions =
             $"This computer already has {MaxPendingSuggestions} suggestions waiting for the owner. Wait until the owner has handled them.";
+
+        public const string NothingChanged = "The suggestion changes nothing.";
 
         public const string ReasonMissing = "Give a reason for the change. The owner reads it before approving.";
 
@@ -165,6 +168,8 @@ namespace altinnendata_api.Features.Mcp
             if (current.HeldByOrderId != null) return ToolResults.Error(BuildService.HeldMessage);
             if (await BuildService.IsMcpDraftAsync(db, current, ct)) return ToolResults.Error(DraftSuggestionMessage);
             if (!BuildService.SameMillisecond(updatedAt.Value, current.UpdatedAt)) return ToolResults.Error(ToolErrors.Changed);
+            // Suggestions that can no longer be approved do not count.
+            await suggestions.MarkStaleAsync(id, ct);
             if (await db.BuildSuggestions.CountAsync(s => s.PcBuildId == id && s.Status == BuildSuggestionStatus.Pending, ct) >= MaxPendingSuggestions)
                 return ToolResults.Error(TooManySuggestions);
 
@@ -175,6 +180,12 @@ namespace altinnendata_api.Features.Mcp
                 var imageIds = build.Images is null ? [] : await ResolveImagesAsync(build.Images, source.UserId, failures, ct);
                 var snapshot = BuildSnapshot.FromInput(build.MergeOnto(current, imageIds));
                 var input = snapshot.ToInput();
+                if (JsonSerializer.Serialize(snapshot, ContentVersionService.SnapshotOptions)
+                    == JsonSerializer.Serialize(BuildSnapshot.From(current), ContentVersionService.SnapshotOptions))
+                {
+                    await CleanUpAsync(id);
+                    return ToolResults.Error(NothingChanged);
+                }
 
                 var validation = await buildValidator.ValidateAsync(input, ct);
                 if (!validation.IsValid)

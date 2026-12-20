@@ -117,9 +117,11 @@ namespace altinnendata_api.Features.Builds
         /// <summary>
         /// Puts back the content of version <paramref name="number"/>: text, parts, images, price, class, category,
         /// dates and the FINN link. The build keeps its sales state (published, availability, sold date and the order
-        /// hold), and the restore is itself a new version. A build an order holds is not restored.
+        /// hold), and the restore is itself a new version. A build an order holds is not restored. When
+        /// <paramref name="expectedUpdatedAt"/> is given and the build was saved since, nothing is restored.
         /// </summary>
-        public async Task<ServiceResult<BuildAdminDto>> RestoreAsync(int id, int number, ChangeSource source, CancellationToken ct)
+        public async Task<ServiceResult<BuildAdminDto>> RestoreAsync(int id, int number, ChangeSource source, CancellationToken ct,
+            DateTime? expectedUpdatedAt = null)
         {
             if (source.Kind != ChangeSource.AdminKind) return ServiceResult<BuildAdminDto>.Failed(AdminOnly);
             var version = await db.ContentVersions.AsNoTracking()
@@ -134,7 +136,7 @@ namespace altinnendata_api.Features.Builds
                 input.Availability = current.Availability.ToString();
                 input.SoldOn = current.SoldOn;
                 return input;
-            }, null, source, BuildWriteRule.NotHeld, null, restoring: number, claim: null, ct);
+            }, expectedUpdatedAt, source, BuildWriteRule.NotHeld, null, restoring: number, claim: null, ct);
         }
 
         /// <summary>Deletes the build with its versions, then the images nothing else uses.</summary>

@@ -341,7 +341,7 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task Approving_one_suggestion_leaves_the_others_pending_and_they_are_outdated_when_approved()
+    public async Task Approving_one_suggestion_shows_the_others_as_outdated_by_a_change()
     {
         await using var db = await postgres.NewContextAsync();
         var build = await NewBuildAsync(db);
@@ -349,12 +349,51 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var secondId = await SuggestAsync(db, build, Cheaper(build, 14000));
 
         Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(firstId, Service(db), Approver, Ct)));
-        Assert.Equal(BuildSuggestionStatus.Pending, (await ReadSuggestionAsync(db, secondId)).Status);
+        var list = Assert.IsType<Ok<List<BuildSuggestionDto>>>(await BuildSuggestionEndpoints.List(Service(db), Ct)).Value!;
 
-        var second = await BuildSuggestionEndpoints.Approve(secondId, Service(db), Approver, Ct);
-
-        Assert.Equal("suggestionOutdated", Code(second));
+        var second = Assert.Single(list, s => s.Id == secondId);
+        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Changed), (second.Status, second.OutdatedReason));
+        Assert.NotNull(second.DecidedAt);
+        Assert.Null((await ReadSuggestionAsync(db, secondId)).DecidedByUserId);
+        Assert.Equal(BuildSuggestionStatus.Approved, Assert.Single(list, s => s.Id == firstId).Status);
+        Assert.Equal("suggestionDecided", Code(await BuildSuggestionEndpoints.Approve(secondId, Service(db), Approver, Ct)));
         Assert.Equal(15000, (await ReadBuildAsync(db, build.Id)).PriceNok);
+    }
+
+    [Fact]
+    public async Task A_pending_suggestion_for_a_held_build_shows_as_outdated_by_the_hold()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var id = await SuggestAsync(db, build, Cheaper(build));
+        var order = NewOrder(build.Id);
+        db.Orders.Add(order);
+        await db.SaveChangesAsync(Ct);
+        Assert.True(await BuildHold.TryHoldAsync(db, build.Id, order.Id, 1, Ct));
+
+        var detail = Assert.IsType<Ok<BuildSuggestionDetailDto>>(await BuildSuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
+        var pending = Assert.IsType<Ok<List<BuildSuggestionDto>>>(
+            await BuildSuggestionEndpoints.List(Service(db), Ct, BuildSuggestionStatus.Pending)).Value!;
+
+        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Held),
+            (detail.Suggestion.Status, detail.Suggestion.OutdatedReason));
+        Assert.DoesNotContain(pending, s => s.Id == id);
+        Assert.Equal(order.Id, (await ReadBuildAsync(db, build.Id)).HeldByOrderId);
+    }
+
+    [Fact]
+    public async Task Count_leaves_out_suggestions_the_build_has_changed_since()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var fresh = await SuggestAsync(db, build, Cheaper(build));
+        var stale = await SuggestAsync(db, build, Cheaper(build), baseUpdatedAt: build.UpdatedAt.AddSeconds(-5));
+
+        var result = Assert.IsType<Ok<BuildSuggestionCountDto>>(await BuildSuggestionEndpoints.Count(Service(db), Ct));
+
+        Assert.Equal(1, result.Value!.Pending);
+        Assert.Equal(BuildSuggestionStatus.Pending, (await ReadSuggestionAsync(db, fresh)).Status);
+        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, stale)).OutdatedReason);
     }
 
     [Fact]

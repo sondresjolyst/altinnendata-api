@@ -259,6 +259,24 @@ public class BuildServiceTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Restore_with_a_stale_updated_at_is_a_conflict_and_changes_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var service = CreateBuildService(db);
+        var created = Ok(await service.CreateAsync(Input(title: "Første"), Admin, Ct));
+        var updated = Ok(await service.UpdateAsync(created.Id, _ => Input(title: "Andre"), null, Admin, BuildWriteRule.Any, null, Ct));
+
+        var stale = await CreateBuildService(postgres.NewContextOn(db)).RestoreAsync(created.Id, 1, Admin, Ct, created.UpdatedAt);
+
+        Assert.NotNull(stale.Conflict);
+        Assert.Equal("Andre", (await ReloadAsync(db, created.Id)).Translations.Single().Title);
+        Assert.Equal(2, (await VersionsOf(db, created.Id)).Count);
+
+        var restored = Ok(await CreateBuildService(postgres.NewContextOn(db)).RestoreAsync(created.Id, 1, Admin, Ct, updated.UpdatedAt));
+        Assert.Equal("Første", restored.Translations.Single().Title);
+    }
+
+    [Fact]
     public async Task Restore_and_delete_from_mcp_are_refused()
     {
         await using var db = await postgres.NewContextAsync();

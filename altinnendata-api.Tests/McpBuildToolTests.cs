@@ -610,6 +610,56 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
+    public async Task Suggest_does_not_count_suggestions_the_build_has_changed_since()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        await using (var db = host.NewDb())
+        {
+            var updatedAt = (await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == id, Ct)).UpdatedAt;
+            for (var i = 0; i < 10; i++)
+                db.BuildSuggestions.Add(new BuildSuggestion
+                {
+                    PcBuildId = id, BaseUpdatedAt = updatedAt.AddSeconds(-5), Snapshot = "{}", Reason = $"Forslag {i}", ClientName = "Claude"
+                });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        Json(await SuggestAsync(id, new { priceNok = 1 }));
+
+        var suggestions = await SuggestionsAsync(id);
+        Assert.Equal(10, suggestions.Count(s => s.Status == BuildSuggestionStatus.Outdated && s.OutdatedReason == BuildSuggestionOutdatedReason.Changed));
+        Assert.Equal("Riktig pris", Assert.Single(suggestions, s => s.Status == BuildSuggestionStatus.Pending).Reason);
+    }
+
+    [Fact]
+    public async Task Suggest_that_changes_nothing_is_refused()
+    {
+        var (id, _, imageId) = await SeedPublishedAsync();
+
+        Assert.Equal(BuildWriteTools.NothingChanged, Error(await SuggestAsync(id, new { priceNok = 10000, images = new[] { new { id = imageId } } })));
+        Assert.Empty(await SuggestionsAsync(id));
+    }
+
+    [Fact]
+    public async Task List_build_suggestions_shows_a_suggestion_the_build_has_changed_since_as_outdated()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        Json(await SuggestAsync(id, new { priceNok = 1 }));
+        await using (var db = host.NewDb())
+        {
+            var build = await db.PcBuilds.SingleAsync(b => b.Id == id, Ct);
+            build.UpdatedAt = DateTime.UtcNow.AddSeconds(5);
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await using var client = await host.ClientAsync(host.ReadToken);
+        var item = Assert.Single(Json(await client.CallToolAsync("list_build_suggestions",
+            new Dictionary<string, object?> { ["buildId"] = id }, cancellationToken: Ct)).GetProperty("items").EnumerateArray());
+
+        Assert.Equal(("outdated", "changed"), (item.GetProperty("status").GetString(), item.GetProperty("outdatedReason").GetString()));
+    }
+
+    [Fact]
     public async Task Suggest_that_fails_build_validation_returns_the_message_stores_nothing_and_drops_imported_images()
     {
         var (id, _, _) = await SeedPublishedAsync();
