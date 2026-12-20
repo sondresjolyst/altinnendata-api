@@ -510,9 +510,56 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var build = await NewBuildAsync(db);
         var id = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
         await EditAsync(db, build.Id, s => s with { PriceNok = 15000 });
+        var versionsBefore = (await VersionsOf(db, build.Id)).Count;
 
         Assert.Equal("suggestionOutdated", Code(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
         Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, id)).OutdatedReason);
+        Assert.Equal(versionsBefore, (await VersionsOf(db, build.Id)).Count);
+    }
+
+    [Fact]
+    public async Task A_save_at_the_same_moment_leaves_a_suggestion_pending_with_a_busy_answer()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var id = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
+        // Another writer records a version after every read of the newest version number, so each attempt of the
+        // save sees a different number after its lock and gives up.
+        await using var approving = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(db.Database.GetConnectionString())
+            .AddInterceptors(new AfterEveryQueryContaining("max(", async () =>
+            {
+                await using var writer = postgres.NewContextOn(db);
+                var next = (await writer.ContentVersions
+                    .Where(v => v.EntityType == ContentEntityTypes.Build && v.EntityId == build.Id)
+                    .MaxAsync(v => (int?)v.Number, Ct) ?? 0) + 1;
+                writer.ContentVersions.Add(new ContentVersion
+                {
+                    EntityType = ContentEntityTypes.Build, EntityId = build.Id, Number = next, Action = ContentActions.Update,
+                    Source = ContentSources.Admin, CreatedAt = DateTime.UtcNow, Snapshot = "{}"
+                });
+                await writer.SaveChangesAsync(Ct);
+            }))
+            .Options);
+
+        var result = await BuildSuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
+
+        Assert.Equal((StatusCodes.Status409Conflict, "suggestionBusy"), (StatusOf(result), Code(result)));
+        Assert.Equal(BuildSuggestionStatus.Pending, (await ReadSuggestionAsync(db, id)).Status);
+        Assert.Equal(18990, (await ReadBuildAsync(db, build.Id)).PriceNok);
+        Assert.DoesNotContain(await VersionsOf(db, build.Id), v => v.Summary.StartsWith("Godkjent forslag", StringComparison.Ordinal));
+    }
+
+    /// <summary>Runs <paramref name="change"/> after every query whose text contains <paramref name="text"/>.</summary>
+    private sealed class AfterEveryQueryContaining(string text, Func<Task> change) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public override async ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            System.Data.Common.DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains(text, StringComparison.OrdinalIgnoreCase)) await change();
+            return result;
+        }
     }
 
     [Fact]

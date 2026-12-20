@@ -178,7 +178,19 @@ namespace altinnendata_api.Features.Mcp
             try
             {
                 var imageIds = build.Images is null ? [] : await ResolveImagesAsync(build.Images, source.UserId, failures, ct);
-                var snapshot = BuildSnapshot.FromInput(build.MergeOnto(current, imageIds));
+                var merged = build.MergeOnto(current, imageIds);
+                // Stored as a save stores it, so "NO" and "no" are one locale when the fields are compared. An
+                // unsupported locale is kept as given, so the validator still refuses it.
+                merged.Translations = merged.Translations
+                    .Select(t => new BuildTranslationInput
+                    {
+                        Locale = Locales.IsSupported(t.Locale?.Trim()) ? Locales.Normalize(t.Locale) : t.Locale!,
+                        Title = t.Title,
+                        Summary = t.Summary,
+                        Description = t.Description
+                    })
+                    .ToList();
+                var snapshot = BuildSnapshot.FromInput(merged);
                 var input = snapshot.ToInput();
                 // The build the input was merged onto. Approval applies only the fields where the two differ.
                 var baseline = JsonSerializer.Serialize(BuildSnapshot.From(current), ContentVersionService.SnapshotOptions);
