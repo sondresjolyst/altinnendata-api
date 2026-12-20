@@ -442,9 +442,9 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
-    public async Task A_failed_image_is_reported_and_kept_as_text_and_the_draft_is_still_saved()
+    public async Task A_failed_image_is_reported_and_left_out_and_the_draft_is_still_saved()
     {
-        const string markdown = "Tekst.\n\n![Mangler](https://images.test/missing.png)\n\nMer tekst.\n\n![](https://images.test/ok.png)";
+        const string markdown = "Tekst.\n\n![Mangler](https://images.test/missing.png)\n\nMer tekst.\n\n![](https://images.test/ok.png)\n\n![Lokal](http://127.0.0.1/a.png)\n\n## Slutt\n\nSiste.";
 
         var result = Json(await CallAsync("create_article_draft", new()
         {
@@ -453,20 +453,55 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         }));
 
         var failures = result.GetProperty("imageFailures").EnumerateArray().Select(f => f.GetString()!).ToList();
-        Assert.Equal(3, failures.Count);
-        Assert.Contains(failures, f => f.Contains("https://images.test/missing.png") && f.Contains("could not be downloaded"));
-        Assert.Contains(failures, f => f.Contains("https://images.test/ok.png") && f.Contains("missing alt text"));
+        Assert.Equal(4, failures.Count);
+        Assert.Contains(failures, f => f.Contains("https://images.test/missing.png") && f.Contains("could not be downloaded") && f.EndsWith("The line was left out."));
+        Assert.Contains(failures, f => f.Contains("https://images.test/ok.png") && f.Contains("missing alt text") && f.EndsWith("The line was left out."));
+        Assert.Contains(failures, f => f.Contains("http://127.0.0.1/a.png") && f.Contains("https") && f.EndsWith("The line was left out."));
         Assert.Contains(failures, f => f.Contains("cover", StringComparison.OrdinalIgnoreCase) && f.Contains("https"));
+        Assert.DoesNotContain(failures, f => f.Contains("kept as text"));
 
         var article = await ArticleAsync(result.GetProperty("id").GetInt32());
         Assert.False(article.Published);
         Assert.Null(article.CoverImageId);
         var sections = Sections(article.Translations.Single());
-        var section = Assert.Single(sections);
-        Assert.Equal("text", Str(section, "type"));
-        Assert.Equal(
-            "Tekst.\n\n![Mangler](https://images.test/missing.png)\n\nMer tekst.\n\n![](https://images.test/ok.png)",
-            Str(section, "body")!.Replace("\r\n", "\n"));
+        Assert.Equal(2, sections.Length);
+        Assert.Equal("Tekst.\n\nMer tekst.", Str(sections[0], "body")!.Replace("\r\n", "\n"));
+        Assert.Equal("Slutt", Str(sections[1], "heading"));
+        Assert.Equal("Siste.", Str(sections[1], "body"));
+        Assert.DoesNotContain(sections, s => (Str(s, "body") ?? "").Contains("!["));
+    }
+
+    [Fact]
+    public async Task A_failed_image_in_the_English_text_is_left_out()
+    {
+        var result = Json(await CallAsync("create_article_draft", new()
+        {
+            ["title"] = "Tittel", ["summary"] = "S.", ["markdown"] = "Norsk.",
+            ["titleEn"] = "Title", ["summaryEn"] = "S.", ["markdownEn"] = "English.\n\n![](https://other.site/x.png)\n\nMore.",
+        }));
+
+        Assert.Single(result.GetProperty("imageFailures").EnumerateArray());
+        var article = await ArticleAsync(result.GetProperty("id").GetInt32());
+        var en = Sections(article.Translations.Single(t => t.Locale == "en"));
+        Assert.Equal("English.\n\nMore.", Str(Assert.Single(en), "body")!.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public async Task An_image_inside_a_text_is_cut_out_and_reported()
+    {
+        var result = Json(await CallAsync("create_article_draft", new()
+        {
+            ["title"] = "Inline", ["summary"] = "S.",
+            ["markdown"] = "Se ![x](https://other.site/x.png) her og ![](http://127.0.0.1/a.png) der.\n\n![a](https://other.site/a.png)\n![b](https://other.site/b.png)",
+        }));
+
+        var failures = result.GetProperty("imageFailures").EnumerateArray().Select(f => f.GetString()!).ToList();
+        Assert.Equal(4, failures.Count);
+        Assert.All(failures, f => Assert.EndsWith("left out.", f));
+        var body = Str(Assert.Single(Sections((await ArticleAsync(result.GetProperty("id").GetInt32())).Translations.Single())), "body")!;
+        Assert.DoesNotContain("![", body);
+        Assert.DoesNotContain("other.site", body);
+        Assert.Contains("Se  her og  der.", body);
     }
 
     [Fact]

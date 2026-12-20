@@ -9,6 +9,26 @@ public class ArticleMarkdownTests
     private static TextBlock Text(MarkdownBlock b) => Assert.IsType<TextBlock>(b);
 
     [Fact]
+    public void An_image_inside_a_text_is_cut_out_when_the_filter_rejects_it()
+    {
+        var split = ArticleMarkdown.Split("Se ![x](https://other.site/x.png) her ![y][r] og ![k](https://site.test/k.png).\n\n- punkt ![z](http://a.test/z.png)\n\n[r]: https://other.site/r.png", url => url.StartsWith("https://site.test/"));
+        var text = Text(Assert.Single(split.Blocks));
+        Assert.DoesNotContain("other.site/x", text.Body);
+        Assert.DoesNotContain("a.test", text.Body);
+        Assert.Contains("![k](https://site.test/k.png)", text.Body);
+        Assert.Equal(["https://other.site/x.png", "https://other.site/r.png", "http://a.test/z.png"], text.StrippedImages);
+    }
+
+    [Fact]
+    public void Text_made_only_of_cut_images_leaves_no_block_and_text_is_untouched_without_a_filter()
+    {
+        Assert.Empty(ArticleMarkdown.Split("![a](https://o.test/a.png) ![b](https://o.test/b.png)", _ => false).Blocks);
+        var kept = Text(Assert.Single(ArticleMarkdown.Split("![a](https://o.test/a.png) ![b](https://o.test/b.png)").Blocks));
+        Assert.Contains("![a](https://o.test/a.png)", kept.Body);
+        Assert.Null(kept.StrippedImages);
+    }
+
+    [Fact]
     public void Empty_input_gives_no_blocks()
     {
         Assert.Empty(ArticleMarkdown.Split("").Blocks);
