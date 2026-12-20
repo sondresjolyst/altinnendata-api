@@ -1,5 +1,12 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using altinnendata_api.Features.Articles;
+using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Models;
 using Xunit;
 
 namespace altinnendata_api.Tests;
@@ -59,4 +66,48 @@ public class ArticleEndpointTests(BadRequestsTests.ApiFactory factory) : IClassF
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
+
+    [Fact]
+    public async Task Restore_AsAdmin_RecordsARestoreVersionWithTheAdminsId()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = "admin@altinnendata.invalid", password = "Password1!" }, ct);
+        login.EnsureSuccessStatusCode();
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("token").GetString();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        int articleId;
+        string adminId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            adminId = (await db.Users.SingleAsync(u => u.Email == "admin@altinnendata.invalid", ct)).Id;
+            var articles = scope.ServiceProvider.GetRequiredService<ArticleService>();
+            var seeder = ChangeSource.Admin("seeder");
+            var created = await articles.CreateAsync(Input("Første"), seeder, ct);
+            Assert.True(created.Succeeded);
+            articleId = created.Value!.Id;
+            Assert.True((await articles.UpdateAsync(articleId, Input("Andre"), seeder, requireUnpublished: false, ct)).Succeeded);
+        }
+
+        var response = await client.PostAsync($"/api/articles/{articleId}/versions/1/restore", null, ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var newest = await db.ContentVersions
+                .Where(v => v.EntityType == ContentEntityTypes.Article && v.EntityId == articleId)
+                .OrderByDescending(v => v.Number)
+                .FirstAsync(ct);
+            Assert.Equal(ContentActions.Restore, newest.Action);
+            Assert.Equal("admin", newest.Source);
+            Assert.Equal(adminId, newest.UserId);
+        }
+    }
+
+    private static ArticleInput Input(string title) =>
+        new(null, false, null, [new ArticleTranslationInput("no", title, "Sammendrag",
+            JsonDocument.Parse("[{\"id\":\"a\",\"type\":\"text\",\"visible\":true,\"body\":\"Hei\"}]").RootElement.Clone())]);
 }
