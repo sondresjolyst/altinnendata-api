@@ -792,15 +792,16 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var publicOnly = Items(await CallAsync("list_builds", new() { ["includeUnpublished"] = false }));
         Assert.DoesNotContain(publicOnly.EnumerateArray(), b => b.GetProperty("id").GetInt32() == draftId);
 
-        var detail = Json(await CallAsync("get_build", new() { ["id"] = buildId }));
+        var detailResult = await CallAsync("get_build", new() { ["id"] = buildId });
+        var detail = Json(detailResult);
         var parts = detail.GetProperty("parts").EnumerateArray().ToList();
         Assert.Equal(2, parts.Count);
         Assert.Equal("Brukt", parts[0].GetProperty("condition").GetString());
         Assert.False(string.IsNullOrEmpty(parts[0].GetProperty("category").GetString()));
         Assert.Equal("Eget kabinett", parts[1].GetProperty("name").GetString());
         Assert.Equal("Lang tekst.", detail.GetProperty("translations")[0].GetProperty("description").GetString());
-        var raw = detail.GetRawText() + builds.GetRawText();
-        Assert.DoesNotMatch(@"(?i)""(held\w*|orders?\w*)""\s*:", raw);
+        var raw = Text(detailResult) + builds.GetRawText();
+        Assert.DoesNotMatch(@"(?i)held|(?<!sort)order", raw);
 
         Assert.True((await CallAsync("get_build", new() { ["id"] = 999999 })).IsError);
 
@@ -822,8 +823,9 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     {
         var imageA = await NewImageAsync();
         var imageB = await NewImageAsync();
-        int buildId, partId, conditionId, categoryId;
-        DateTime updatedAt;
+        int buildId, publishedId, partId, conditionId, categoryId;
+        // Sub-millisecond ticks, so the check shows get_build gives the millisecond the save compares at.
+        var seededUpdatedAt = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc).AddTicks(1_234_567);
         await using (var db = host.NewDb())
         {
             var category = await db.ComponentCategories.OrderBy(c => c.SortOrder).FirstAsync(Ct);
@@ -839,6 +841,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
             var build = new PcBuild
             {
                 Slug = $"bygg-{Guid.NewGuid():N}", Published = false, PriceNok = 9000, Category = "gaming", SortOrder = 4,
+                UpdatedAt = seededUpdatedAt,
                 BuiltOn = new DateOnly(2026, 1, 2), FinnUrl = "https://www.finn.no/1", Availability = BuildAvailability.Available,
                 Translations =
                 [
@@ -859,18 +862,31 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
                     new PcBuildImage { ContentImageId = imageA, SortOrder = 0 },
                 ],
             };
-            db.PcBuilds.Add(build);
+            var published = new PcBuild
+            {
+                Slug = $"publisert-{Guid.NewGuid():N}", Published = true,
+                Translations = [new PcBuildTranslation { Locale = "no", Title = "Publisert" }],
+            };
+            db.PcBuilds.AddRange(build, published);
             await db.SaveChangesAsync(Ct);
             buildId = build.Id;
-            updatedAt = build.UpdatedAt;
+            publishedId = published.Id;
             partId = part.Id;
             conditionId = condition.Id;
             categoryId = category.Id;
         }
 
+        DateTime stored;
+        await using (var db = host.NewDb())
+            stored = (await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == buildId, Ct)).UpdatedAt.ToUniversalTime();
+        Assert.NotEqual(0, stored.Ticks % TimeSpan.TicksPerMillisecond);
+
         var detail = Json(await CallAsync("get_build", new() { ["id"] = buildId }));
-        Assert.Equal(updatedAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture),
-            detail.GetProperty("updatedAt").GetString());
+        var readBack = DateTime.Parse(detail.GetProperty("updatedAt").GetString()!, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(DateTimeKind.Utc, readBack.Kind);
+        Assert.Equal(stored.Ticks / TimeSpan.TicksPerMillisecond, readBack.Ticks / TimeSpan.TicksPerMillisecond);
+        Assert.Equal(0, readBack.Ticks % TimeSpan.TicksPerMillisecond);
         Assert.Equal("gaming", detail.GetProperty("category").GetString());
         Assert.Equal(9000, detail.GetProperty("priceNok").GetInt32());
         Assert.Equal("2026-01-02", detail.GetProperty("builtOn").GetString());
@@ -879,6 +895,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.False(detail.GetProperty("published").GetBoolean());
         Assert.Equal(4, detail.GetProperty("sortOrder").GetInt32());
         Assert.True(detail.GetProperty("isDraft").GetBoolean());
+        Assert.False(Json(await CallAsync("get_build", new() { ["id"] = publishedId })).GetProperty("isDraft").GetBoolean());
         Assert.Equal(JsonValueKind.Null, detail.GetProperty("buildClassId").ValueKind);
         Assert.Equal(["no", "en"], detail.GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("locale").GetString()));
 
