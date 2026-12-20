@@ -172,6 +172,9 @@ namespace altinnendata_api.Features.Builds
                 if (build == null) return ServiceResult<bool>.Missing();
 
                 imageIds = build.Images.Select(i => i.ContentImageId).ToList();
+                // The suggestions go with the build through the cascade, so their images are checked too.
+                imageIds.AddRange(await db.BuildSuggestionImages
+                    .Where(i => i.BuildSuggestion!.PcBuildId == id).Select(i => i.ContentImageId).ToListAsync(ct));
                 db.PcBuilds.Remove(build);
                 try
                 {
@@ -364,7 +367,7 @@ namespace altinnendata_api.Features.Builds
         }
 
         /// <summary>The message for a class or condition id that does not exist, or null when all exist.</summary>
-        private async Task<string?> UnknownReferenceAsync(CreateBuildDto input, CancellationToken ct)
+        internal async Task<string?> UnknownReferenceAsync(CreateBuildDto input, CancellationToken ct)
         {
             if (input.BuildClassId is { } classId && !await db.BuildClasses.AnyAsync(c => c.Id == classId, ct))
                 return "That build class does not exist.";
@@ -421,7 +424,7 @@ namespace altinnendata_api.Features.Builds
             JsonSerializer.Serialize(a, ContentVersionService.SnapshotOptions) == JsonSerializer.Serialize(b, ContentVersionService.SnapshotOptions);
 
         /// <summary>Compared to the millisecond, because a browser keeps a date no finer than that.</summary>
-        private static bool SameMillisecond(DateTime a, DateTime b) => Milliseconds(a) == Milliseconds(b);
+        internal static bool SameMillisecond(DateTime a, DateTime b) => Milliseconds(a) == Milliseconds(b);
 
         private static long Milliseconds(DateTime value) =>
             (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value).Ticks / TimeSpan.TicksPerMillisecond;

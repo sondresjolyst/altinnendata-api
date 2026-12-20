@@ -46,6 +46,31 @@ namespace altinnendata_api.Features.Builds
                 .ToList(),
             b.Images.OrderBy(i => i.SortOrder).Select(i => i.ContentImageId).ToList());
 
+        /// <summary>
+        /// The build as <paramref name="input"/> would save it, in the input's order. A known availability is stored by
+        /// its name, so it compares equal to a snapshot <see cref="From"/> made.
+        /// </summary>
+        public static BuildSnapshot FromInput(CreateBuildDto input) => new(
+            input.Category,
+            Enum.TryParse<BuildAvailability>(input.Availability, ignoreCase: true, out var availability)
+                && BuildValidator<CreateBuildDto>.IsAvailabilityName(input.Availability)
+                ? availability.ToString()
+                : input.Availability,
+            input.BuildClassId,
+            input.PriceNok,
+            input.BuiltOn,
+            input.SoldOn,
+            input.FinnUrl,
+            input.Published,
+            input.SortOrder,
+            input.Translations.Select(t => new BuildSnapshotTranslation(t.Locale, t.Title, t.Summary, t.Description)).ToList(),
+            input.Components
+                .Select(c => new BuildSnapshotComponent(
+                    c.ComponentPartId, c.ComponentCategoryId, c.ComponentConditionId, c.Name, c.Details, c.SortOrder,
+                    (c.Translations ?? []).ToList()))
+                .ToList(),
+            input.ImageIds.ToList());
+
         public CreateBuildDto ToInput() => new()
         {
             Category = Category,

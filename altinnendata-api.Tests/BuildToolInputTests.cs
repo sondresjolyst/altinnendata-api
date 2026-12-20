@@ -198,4 +198,18 @@ public class BuildToolInputTests
         Assert.False(v.Validate(new BuildToolInput { Translations = [null!] }).IsValid);
         Assert.False(v.Validate(new BuildToolInput { Components = [null!] }).IsValid);
     }
+
+    [Fact]
+    public void Validator_caps_parts_and_images_at_fifty()
+    {
+        var v = new BuildToolInputValidator();
+        var parts = Enumerable.Range(0, 51).Select(i => new BuildComponentInput { Name = $"Del {i}" }).ToList();
+        var images = Enumerable.Range(0, 51).Select(i => new BuildImageRef($"img{i}", null)).ToList();
+
+        var tooMany = v.Validate(new BuildToolInput { Components = parts, Images = images });
+        Assert.Contains(tooMany.Errors, e => e.ErrorMessage.Contains("50") && e.ErrorMessage.Contains("parts"));
+        Assert.Contains(tooMany.Errors, e => e.ErrorMessage.Contains("50") && e.ErrorMessage.Contains("images"));
+
+        Assert.True(v.Validate(new BuildToolInput { Components = parts[..50], Images = images[..50] }).IsValid);
+    }
 }

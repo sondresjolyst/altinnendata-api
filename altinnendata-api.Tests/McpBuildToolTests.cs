@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using SjolystInnovation.AppKit.Storage.Images;
+using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Mcp;
 using altinnendata_api.Models;
@@ -454,5 +455,205 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
 
         Assert.StartsWith("Nothing was saved.", error);
         Assert.Contains("translation", error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private const string DraftSuggestion = "This computer is a draft. Use update_build_draft.";
+
+    /// <summary>A published build, written straight to the database.</summary>
+    private async Task<(int Id, int ConditionId, string ImageId)> SeedPublishedAsync()
+    {
+        var seeded = await SeedDraftAsync();
+        await using var db = host.NewDb();
+        var build = await db.PcBuilds.SingleAsync(b => b.Id == seeded.Id, Ct);
+        build.Published = true;
+        build.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(Ct);
+        return seeded;
+    }
+
+    private async Task<List<BuildSuggestion>> SuggestionsAsync(int buildId)
+    {
+        await using var db = host.NewDb();
+        return await db.BuildSuggestions.AsNoTracking().Include(s => s.Images)
+            .Where(s => s.PcBuildId == buildId).OrderBy(s => s.Id).ToListAsync(Ct);
+    }
+
+    private async Task<CallToolResult> SuggestAsync(int id, object build, string? reason = "Riktig pris", string? updatedAt = null)
+    {
+        var args = new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["updatedAt"] = updatedAt ?? await UpdatedAtAsync(id),
+            ["build"] = Input(build),
+        };
+        if (reason != null) args["reason"] = reason;
+        return await CallAsync("suggest_build_change", args);
+    }
+
+    [Fact]
+    public async Task Suggest_on_a_published_build_stores_a_pending_suggestion_and_changes_nothing()
+    {
+        var (id, conditionId, imageId) = await SeedPublishedAsync();
+        var before = await BuildAsync(id);
+
+        var result = Json(await SuggestAsync(id, new { priceNok = 9500, published = false }, "Prisen er satt ned"));
+
+        var suggestion = Assert.Single(await SuggestionsAsync(id));
+        Assert.Equal(suggestion.Id, result.GetProperty("id").GetInt32());
+        Assert.Equal("pending", result.GetProperty("status").GetString());
+        Assert.Equal(("pending", "Prisen er satt ned", "Claude", host.AdminId),
+            (suggestion.Status, suggestion.Reason, suggestion.ClientName, suggestion.CreatedByUserId));
+        Assert.Equal(before.UpdatedAt.Ticks / TimeSpan.TicksPerMillisecond, suggestion.BaseUpdatedAt.Ticks / TimeSpan.TicksPerMillisecond);
+        Assert.Null(suggestion.DecidedAt);
+
+        var snapshot = JsonSerializer.Deserialize<BuildSnapshot>(suggestion.Snapshot, ContentVersionService.SnapshotOptions)!;
+        Assert.Equal(9500, snapshot.PriceNok);
+        Assert.False(snapshot.Published);
+        Assert.Equal("Utkast-PC", Assert.Single(snapshot.Translations).Title);
+        Assert.Equal(conditionId, Assert.Single(snapshot.Components).ComponentConditionId);
+        Assert.Equal([imageId], snapshot.ImageIds);
+        Assert.Equal([imageId], suggestion.Images.Select(i => i.ContentImageId));
+
+        var after = await BuildAsync(id);
+        Assert.Equal((10000, true, before.UpdatedAt), (after.PriceNok, after.Published, after.UpdatedAt));
+        Assert.Empty(await VersionsAsync(id));
+
+        var detail = Json(await CallAsync("get_build", new() { ["id"] = id }));
+        Assert.Equal(1, detail.GetProperty("pendingSuggestions").GetInt32());
+    }
+
+    [Fact]
+    public async Task Suggest_on_a_draft_points_at_update_build_draft()
+    {
+        var (id, _, _) = await SeedDraftAsync();
+
+        Assert.Equal(DraftSuggestion, Error(await SuggestAsync(id, new { priceNok = 1 })));
+        Assert.Empty(await SuggestionsAsync(id));
+    }
+
+    [Fact]
+    public async Task Suggest_on_a_held_build_returns_the_checkout_refusal()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        await using (var db = host.NewDb())
+        {
+            var order = NewOrder(id);
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(Ct);
+            var build = await db.PcBuilds.SingleAsync(b => b.Id == id, Ct);
+            build.HeldByOrderId = order.Id;
+            build.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(Ct);
+        }
+
+        Assert.Equal(BuildService.HeldMessage, Error(await SuggestAsync(id, new { priceNok = 1 })));
+        Assert.Empty(await SuggestionsAsync(id));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    [InlineData("long")]
+    public async Task Suggest_without_a_reason_or_with_a_too_long_one_is_a_tool_error(string? reason)
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        if (reason == "long") reason = new string('a', 1001);
+
+        var error = Error(await SuggestAsync(id, new { priceNok = 1 }, reason));
+
+        Assert.Contains("reason", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await SuggestionsAsync(id));
+    }
+
+    [Fact]
+    public async Task Suggest_with_a_stale_updated_at_is_refused()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        var read = await UpdatedAtAsync(id);
+        await using (var db = host.NewDb())
+        {
+            var build = await db.PcBuilds.SingleAsync(b => b.Id == id, Ct);
+            build.UpdatedAt = DateTime.UtcNow.AddSeconds(5);
+            await db.SaveChangesAsync(Ct);
+        }
+
+        Assert.Equal(ToolErrors.Changed, Error(await SuggestAsync(id, new { priceNok = 1 }, updatedAt: read)));
+        Assert.Empty(await SuggestionsAsync(id));
+    }
+
+    [Fact]
+    public async Task Suggest_that_fails_build_validation_returns_the_message_stores_nothing_and_drops_imported_images()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        int images;
+        await using (var db = host.NewDb()) images = await db.ContentImages.CountAsync(Ct);
+        var url = $"https://images.test/suggest-{Guid.NewGuid():N}/ok.png";
+
+        var error = Error(await SuggestAsync(id, new { finnUrl = "https://example.com/ad", images = new[] { new { url } } }));
+
+        Assert.StartsWith("Nothing was saved.", error);
+        Assert.Contains("finn.no", error);
+        Assert.Empty(await SuggestionsAsync(id));
+        lock (host.ImageRequests) Assert.Contains(host.ImageRequests, u => u.AbsoluteUri == url);
+        await using (var db = host.NewDb()) Assert.Equal(images, await db.ContentImages.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task List_build_suggestions_returns_newest_first_in_pages_with_a_read_token()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+        Json(await SuggestAsync(id, new { priceNok = 1 }, "Første"));
+        Json(await SuggestAsync(id, new { priceNok = 2 }, "Andre"));
+        await using (var db = host.NewDb())
+        {
+            var first = await db.BuildSuggestions.Where(s => s.PcBuildId == id).OrderBy(s => s.Id).FirstAsync(Ct);
+            first.Status = BuildSuggestionStatus.Outdated;
+            first.OutdatedReason = "Endret siden";
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await using var client = await host.ClientAsync(host.ReadToken);
+        var page = Json(await client.CallToolAsync("list_build_suggestions",
+            new Dictionary<string, object?> { ["buildId"] = id, ["limit"] = 1 }, cancellationToken: Ct));
+
+        Assert.Equal(2, page.GetProperty("total").GetInt32());
+        var newest = Assert.Single(page.GetProperty("items").EnumerateArray());
+        Assert.Equal(("Andre", "pending", id, "Utkast-PC"),
+            (newest.GetProperty("reason").GetString(), newest.GetProperty("status").GetString(),
+                newest.GetProperty("buildId").GetInt32(), newest.GetProperty("title").GetString()));
+        Assert.False(string.IsNullOrEmpty(newest.GetProperty("createdAt").GetString()));
+        Assert.Equal(JsonValueKind.Null, newest.GetProperty("outdatedReason").ValueKind);
+
+        var older = Assert.Single(Json(await client.CallToolAsync("list_build_suggestions",
+            new Dictionary<string, object?> { ["buildId"] = id, ["limit"] = 1, ["offset"] = 1 }, cancellationToken: Ct))
+            .GetProperty("items").EnumerateArray());
+        Assert.Equal(("Første", "outdated", "Endret siden"),
+            (older.GetProperty("reason").GetString(), older.GetProperty("status").GetString(), older.GetProperty("outdatedReason").GetString()));
+
+        Assert.Equal(1, Json(await client.CallToolAsync("get_build", new Dictionary<string, object?> { ["id"] = id }, cancellationToken: Ct))
+            .GetProperty("pendingSuggestions").GetInt32());
+    }
+
+    [Fact]
+    public async Task Repeated_image_ids_and_urls_are_kept_once_in_first_seen_order()
+    {
+        var (id, _, imageId) = await SeedDraftAsync();
+        var other = await NewImageAsync();
+        var url = $"https://images.test/dedupe-{Guid.NewGuid():N}/ok.png";
+
+        Json(await CallAsync("update_build_draft", new()
+        {
+            ["id"] = id,
+            ["updatedAt"] = await UpdatedAtAsync(id),
+            ["build"] = Input(new
+            {
+                images = new object[] { new { id = other }, new { url }, new { id = imageId }, new { id = other }, new { url } },
+            }),
+        }));
+
+        var ids = (await BuildAsync(id)).Images.OrderBy(i => i.SortOrder).Select(i => i.ContentImageId).ToList();
+        Assert.Equal(3, ids.Count);
+        Assert.Equal(other, ids[0]);
+        Assert.Equal(imageId, ids[2]);
     }
 }

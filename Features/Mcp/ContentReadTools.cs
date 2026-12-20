@@ -331,6 +331,8 @@ namespace altinnendata_api.Features.Mcp
                 build.Slug,
                 UpdatedAt = UtcMillis(build.UpdatedAt),
                 IsDraft = await BuildService.IsMcpDraftAsync(db, build, ct),
+                PendingSuggestions = await db.BuildSuggestions
+                    .CountAsync(s => s.PcBuildId == build.Id && s.Status == BuildSuggestionStatus.Pending, ct),
                 build.Published,
                 Availability = build.Availability.ToString(),
                 build.PriceNok,
@@ -368,6 +370,44 @@ namespace altinnendata_api.Features.Mcp
                     };
                 }),
             });
+        }
+
+        [McpServerTool(Name = "list_build_suggestions", Title = "List suggested computer changes", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+        [Description("Lists the changes suggested for computers with suggest_build_change, newest first: id, buildId, the computer's Norwegian title, status (pending, approved, rejected or outdated), reason, createdAt, and outdatedReason for one that could not be applied. Returns { total, offset, items }.")]
+        [Authorize(Policy = AppKitMcpPolicies.Read)]
+        public async Task<CallToolResult> ListBuildSuggestions(
+            [Description("Only the suggestions for this computer id. Leave out for all.")] int? buildId = null,
+            [Description(LimitHelp)] int limit = DefaultLimit,
+            [Description(OffsetHelp)] int offset = 0,
+            CancellationToken ct = default)
+        {
+            var query = db.BuildSuggestions.AsNoTracking();
+            if (buildId is { } only) query = query.Where(s => s.PcBuildId == only);
+
+            (limit, offset) = Paging(limit, offset);
+            var total = await query.CountAsync(ct);
+            var rows = await query
+                .OrderByDescending(s => s.CreatedAt).ThenByDescending(s => s.Id)
+                .Skip(offset).Take(limit)
+                .Select(s => new
+                {
+                    s.Id, s.PcBuildId, s.Status, s.Reason, s.CreatedAt, s.OutdatedReason,
+                    Slug = s.PcBuild!.Slug,
+                    Translations = s.PcBuild.Translations.OrderBy(t => t.Id).Select(t => new { t.Locale, t.Title }).ToList(),
+                })
+                .AsSingleQuery()
+                .ToListAsync(ct);
+
+            return ToolResults.Ok(new Page<object>(total, offset, rows.Select(s => (object)new
+            {
+                s.Id,
+                BuildId = s.PcBuildId,
+                Title = (s.Translations.FirstOrDefault(t => t.Locale == Locales.Default) ?? s.Translations.FirstOrDefault())?.Title ?? s.Slug,
+                s.Status,
+                s.Reason,
+                CreatedAt = UtcMillis(s.CreatedAt),
+                s.OutdatedReason,
+            }).ToList()));
         }
 
         /// <summary>The time as ISO 8601 UTC to the millisecond, the precision the build save compares at.</summary>

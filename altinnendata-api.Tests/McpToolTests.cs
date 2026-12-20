@@ -228,10 +228,10 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     private const string Published = "This item is published. Unpublish it in admin first, or edit it there.";
 
     private static readonly string[] ReadTools =
-        ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions"];
+        ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions", "list_build_suggestions"];
 
     private static readonly string[] WriteTools =
-        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft"];
+        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change"];
 
     private static string Text(CallToolResult result) =>
         string.Join("\n", result.Content.OfType<TextContentBlock>().Select(t => t.Text));

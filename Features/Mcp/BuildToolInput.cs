@@ -88,8 +88,21 @@ namespace altinnendata_api.Features.Mcp
 
     public sealed class BuildToolInputValidator : AbstractValidator<BuildToolInput>
     {
+        public const int MaxParts = 50;
+        public const int MaxImages = 50;
+
         public BuildToolInputValidator()
         {
+            RuleFor(x => x.Components)
+                .Must(c => c!.Count <= MaxParts)
+                .WithMessage($"Too many parts (max {MaxParts}).")
+                .When(x => x.Components is not null);
+
+            RuleFor(x => x.Images)
+                .Must(i => i!.Count <= MaxImages)
+                .WithMessage($"Too many images (max {MaxImages}).")
+                .When(x => x.Images is not null);
+
             RuleForEach(x => x.Images)
                 .Must(i => i is not null && i.IsValid)
                 .WithMessage("An image needs exactly one of id or url.")

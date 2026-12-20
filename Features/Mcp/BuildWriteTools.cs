@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -14,9 +15,10 @@ namespace altinnendata_api.Features.Mcp
 {
     /// <summary>
     /// Write tools for computers (PC builds). The assistant creates a computer as an unpublished draft and edits it
-    /// while it is a draft as <see cref="BuildService.IsMcpDraftAsync"/> sees it. Every other computer is refused here.
-    /// Every write goes through <see cref="BuildService"/> with an MCP change source, so it is never published and is
-    /// recorded in the history. Images are resolved before the save, so no download runs inside its transaction.
+    /// while it is a draft as <see cref="BuildService.IsMcpDraftAsync"/> sees it. A change to any other computer is
+    /// stored as a <see cref="BuildSuggestion"/> that an admin approves or rejects, and the computer is left as it is.
+    /// Every draft write goes through <see cref="BuildService"/> with an MCP change source, so it is never published
+    /// and is recorded in the history. Images are resolved before the save, so no download runs inside its transaction.
     /// An instance serves one tool call, so the images it imported belong to that call.
     /// </summary>
     public sealed partial class BuildWriteTools(
@@ -27,6 +29,7 @@ namespace altinnendata_api.Features.Mcp
         ApplicationDbContext db,
         IConfiguration config,
         IValidator<BuildToolInput> inputValidator,
+        IValidator<CreateBuildDto> buildValidator,
         ILogger<BuildWriteTools> logger)
     {
         /// <summary>The most images one call downloads. Images already on the site do not count.</summary>
@@ -36,6 +39,12 @@ namespace altinnendata_api.Features.Mcp
             "This computer is published or has been ordered. Use suggest_build_change, and the owner approves it in admin.";
 
         public const string NotAvailableOnCreate = "A new draft is always available and unsold. Leave availability and soldOn out.";
+
+        public const string DraftSuggestionMessage = "This computer is a draft. Use update_build_draft.";
+
+        public const string ReasonMissing = "Give a reason for the change. The owner reads it before approving.";
+
+        public static readonly string ReasonTooLong = $"The reason is too long (max {BuildSuggestion.MaxReasonLength} characters).";
 
         public const string UpdatedAtMissing =
             "Give the updatedAt you read with get_build, so a change made since is not overwritten.";
@@ -128,8 +137,84 @@ namespace altinnendata_api.Features.Mcp
             }
         }
 
+        [McpServerTool(Name = "suggest_build_change", Title = "Suggest a change to a computer", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
+        [Description("Suggests a change to a computer that is published or has been ordered. The computer is never published or changed by this tool: the suggestion waits until the owner approves or rejects it in admin. Any field can be suggested, including published, availability, price and soldOn. A field left out keeps its value, and a list that is given replaces the whole list. A draft is refused: use update_build_draft for it. Give the updatedAt from get_build. If the computer changed since, nothing is stored: read it again and retry. Returns the suggestion id, its status and any images that could not be added.")]
+        [Authorize(Policy = AppKitMcpPolicies.Write)]
+        public async Task<CallToolResult> SuggestBuildChange(
+            RequestContext<CallToolRequestParams> request,
+            [Description("The computer id.")] int id,
+            [Description("The changes. " + InputHelp)] BuildToolInput build,
+            [Description("Required. Why the change is needed, in a few sentences the owner reads before approving. At most 1000 characters.")] string? reason = null,
+            [Description("The updatedAt that get_build returned, as it was given.")] DateTime? updatedAt = null,
+            CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(reason)) return ToolResults.Error(ReasonMissing);
+            reason = reason.Trim();
+            if (reason.Length > BuildSuggestion.MaxReasonLength) return ToolResults.Error(ReasonTooLong);
+            if (updatedAt == null) return ToolResults.Error(UpdatedAtMissing);
+            if (await CheckInputAsync(build, ct) is { } refused) return refused;
+
+            // No row lock: nothing changes on the build here. Approval checks the build again under its lock.
+            var current = await BuildQueries.FindWithGraphAsync(db, b => b.Id == id, ct);
+            if (current == null) return ToolResults.Error(NotFound(id));
+            if (current.HeldByOrderId != null) return ToolResults.Error(BuildService.HeldMessage);
+            if (await BuildService.IsMcpDraftAsync(db, current, ct)) return ToolResults.Error(DraftSuggestionMessage);
+            if (!BuildService.SameMillisecond(updatedAt.Value, current.UpdatedAt)) return ToolResults.Error(ToolErrors.Changed);
+
+            var source = await caller.SourceAsync(request.User, ct);
+            var failures = new List<string>();
+            try
+            {
+                var imageIds = build.Images is null ? [] : await ResolveImagesAsync(build.Images, source.UserId, failures, ct);
+                var snapshot = BuildSnapshot.FromInput(build.MergeOnto(current, imageIds));
+                var input = snapshot.ToInput();
+
+                var validation = await buildValidator.ValidateAsync(input, ct);
+                if (!validation.IsValid)
+                {
+                    await CleanUpAsync(id);
+                    var blocks = input.Translations.Select(t => new LocaleBlocks(Locales.Normalize(t.Locale), [])).ToList();
+                    return ToolErrors.Invalid(validation.ToDictionary(), blocks);
+                }
+                if (await builds.UnknownReferenceAsync(input, ct) is { } unknown)
+                {
+                    await CleanUpAsync(id);
+                    return ToolResults.Error(unknown);
+                }
+
+                var suggestion = new BuildSuggestion
+                {
+                    PcBuildId = id,
+                    BaseUpdatedAt = current.UpdatedAt,
+                    Snapshot = JsonSerializer.Serialize(snapshot, ContentVersionService.SnapshotOptions),
+                    Reason = reason,
+                    Status = BuildSuggestionStatus.Pending,
+                    CreatedByUserId = source.UserId,
+                    ClientName = source.ClientName ?? "MCP client",
+                    CreatedAt = DateTime.UtcNow,
+                    Images = snapshot.ImageIds.Distinct(StringComparer.Ordinal)
+                        .Select(imageId => new BuildSuggestionImage { ContentImageId = imageId }).ToList(),
+                };
+                db.BuildSuggestions.Add(suggestion);
+                await db.SaveChangesAsync(ct);
+
+                return ToolResults.Ok(new
+                {
+                    suggestion.Id,
+                    BuildId = id,
+                    suggestion.Status,
+                    ImageFailures = failures,
+                });
+            }
+            catch
+            {
+                await CleanUpAsync(id);
+                throw;
+            }
+        }
+
         /// <summary>
-        /// The image ids for <paramref name="refs"/>, in their order. An id reference is kept as it is: check ids first
+        /// The image ids for <paramref name="refs"/>, in their order, each id once where it first appears. An id reference is kept as it is: check ids first
         /// with <see cref="UnknownImageIdsAsync"/>. A URL of this site's own image becomes that image's id. Any other
         /// URL is downloaded, at most <see cref="MaxDownloads"/> per call. A URL that cannot be added is left out and
         /// described in <paramref name="failures"/>. Run it before the save, never inside it.
@@ -138,6 +223,7 @@ namespace altinnendata_api.Features.Mcp
             IReadOnlyList<BuildImageRef> refs, string? userId, List<string> failures, CancellationToken ct)
         {
             var ids = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             var resolved = new Dictionary<string, (string? Id, string? Error)>(StringComparer.Ordinal);
             var downloads = 0;
 
@@ -145,7 +231,7 @@ namespace altinnendata_api.Features.Mcp
             {
                 if (!string.IsNullOrWhiteSpace(image.Id))
                 {
-                    ids.Add(image.Id.Trim());
+                    if (seen.Add(image.Id.Trim())) ids.Add(image.Id.Trim());
                     continue;
                 }
 
@@ -170,7 +256,10 @@ namespace altinnendata_api.Features.Mcp
                     resolved[url] = result;
                 }
 
-                if (result.Id != null) ids.Add(result.Id);
+                if (result.Id != null)
+                {
+                    if (seen.Add(result.Id)) ids.Add(result.Id);
+                }
                 else failures.Add($"{url}: {result.Error} The image was left out.");
             }
 
