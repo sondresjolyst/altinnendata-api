@@ -103,6 +103,9 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
     [InlineData("GET", "/api/faq/1/versions")]
     [InlineData("GET", "/api/faq/1/versions/1")]
     [InlineData("POST", "/api/faq/1/versions/1/restore")]
+    [InlineData("GET", "/api/builds/1/versions")]
+    [InlineData("GET", "/api/builds/1/versions/1")]
+    [InlineData("POST", "/api/builds/1/versions/1/restore")]
     [InlineData("GET", "/api/content-changes")]
     public async Task SignedOut_ContentVersionRoutes_Answer401(string method, string path)
     {
@@ -122,7 +125,7 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
             .Where(e => e.RoutePattern.RawText is { } raw
                         && (raw.Contains("/versions", StringComparison.Ordinal) || raw == "/api/content-changes"))
             .ToList();
-        Assert.Equal(7, endpoints.Count);
+        Assert.Equal(10, endpoints.Count);
 
         Assert.All(endpoints, e =>
         {

@@ -162,7 +162,7 @@ public class BuildHoldTests(PostgresDatabase postgres) : TestBase
             Published = true,
             Translations = [new BuildTranslationInput { Locale = "no", Title = "Gaming-PC" }]
         };
-        var result = await BuildCommands.Update(build.Id, dto, admin, CreateImageService(admin), Ct);
+        var result = await BuildCommands.Update(build.Id, dto, CreateBuildService(admin), AdminUser, Ct);
 
         var problem = Assert.IsType<ProblemHttpResult>(result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
@@ -174,12 +174,13 @@ public class BuildHoldTests(PostgresDatabase postgres) : TestBase
         Assert.Equal("The build was changed by someone else. Reload the page and try again.", problem.ProblemDetails.Detail);
     }
 
-    private static UpdateBuildDto FormDto(string title, string availability, DateTime? expectedUpdatedAt) => new()
+    private static UpdateBuildDto FormDto(string title, string availability, DateTime? expectedUpdatedAt, PcBuild build) => new()
     {
         Availability = availability,
         PriceNok = 18990,
         Published = true,
         Translations = [new BuildTranslationInput { Locale = "no", Title = title }],
+        Components = [new BuildComponentInput { Name = "Ryzen 5 5600", ComponentConditionId = build.Components.Single().ComponentConditionId }],
         ExpectedUpdatedAt = expectedUpdatedAt
     };
 
@@ -202,7 +203,7 @@ public class BuildHoldTests(PostgresDatabase postgres) : TestBase
 
         // The form still says Available, the admin only meant to change the title.
         await using var request = postgres.NewContextOn(admin);
-        var result = await BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", formLoaded), request, CreateImageService(request), Ct);
+        var result = await BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", formLoaded, build), CreateBuildService(request), AdminUser, Ct);
 
         var problem = Assert.IsType<ProblemHttpResult>(result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
@@ -234,7 +235,7 @@ public class BuildHoldTests(PostgresDatabase postgres) : TestBase
         };
 
         await using var request = postgres.NewContextOn(admin);
-        var result = await BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", sent), request, CreateImageService(request), Ct);
+        var result = await BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", sent, build), CreateBuildService(request), AdminUser, Ct);
 
         var ok = Assert.IsType<Ok<BuildAdminDto>>(result);
         Assert.Equal("Ny tittel", Assert.Single(ok.Value!.Translations).Title);
@@ -249,7 +250,7 @@ public class BuildHoldTests(PostgresDatabase postgres) : TestBase
         await DatabaseAbortTrigger.InstallAsync(admin, "PcBuilds", 1, Ct);
 
         await using var request = postgres.NewContextOn(admin);
-        var result = await BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", null), request, CreateImageService(request), Ct);
+        var result = await BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", null, build), CreateBuildService(request), AdminUser, Ct);
 
         var ok = Assert.IsType<Ok<BuildAdminDto>>(result);
         Assert.Equal("Ny tittel", Assert.Single(ok.Value!.Translations).Title);
@@ -267,7 +268,7 @@ public class BuildHoldTests(PostgresDatabase postgres) : TestBase
 
         await using var request = postgres.NewContextOn(admin);
         await DatabaseAbortTrigger.AssertAbortAsync(() =>
-            BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", null), request, CreateImageService(request), Ct));
+            BuildCommands.Update(build.Id, FormDto("Ny tittel", "Available", null, build), CreateBuildService(request), AdminUser, Ct));
 
         await using var fresh = postgres.NewContextOn(admin);
         var reloaded = await fresh.PcBuilds.AsNoTracking().Include(b => b.Translations).SingleAsync(b => b.Id == build.Id, Ct);

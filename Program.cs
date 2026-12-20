@@ -95,6 +95,7 @@ namespace altinnendata_api
             builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IAccountDataEraser<User>, altinnendata_api.Features.ContentVersions.ContentVersionUserEraser>());
             builder.Services.AddScoped<altinnendata_api.Features.Articles.ArticleService>();
             builder.Services.AddScoped<altinnendata_api.Features.Faq.FaqService>();
+            builder.Services.AddScoped<altinnendata_api.Features.Builds.BuildService>();
             builder.Services.AddHttpClient("finn")
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             builder.Services.AddHttpClient(altinnendata_api.Features.Mcp.ImageImport.HttpClientName)

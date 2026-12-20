@@ -7,6 +7,7 @@ using altinnendata_api.Constants;
 using System.Security.Claims;
 using altinnendata_api.Models;
 using altinnendata_api.Features.Articles;
+using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Faq;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -45,6 +46,10 @@ public abstract class TestBase
     /// <summary>The FAQ service on <paramref name="db"/>, as the admin endpoints and the MCP tools get it.</summary>
     protected static FaqService CreateFaqService(ApplicationDbContext db) =>
         new(db, CreateVersionService(db), new FaqInputValidator());
+
+    /// <summary>The build service on <paramref name="db"/>, as the admin endpoints and the MCP tools get it.</summary>
+    protected static BuildService CreateBuildService(ApplicationDbContext db) =>
+        new(db, CreateVersionService(db), new CreateBuildValidator());
 
     /// <summary>A signed in admin with no claims, as the endpoint handlers receive it.</summary>
     protected static ClaimsPrincipal AdminUser { get; } = new(new ClaimsIdentity());

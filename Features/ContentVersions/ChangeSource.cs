@@ -25,6 +25,7 @@ namespace altinnendata_api.Features.ContentVersions
     {
         public const string Article = "article";
         public const string Faq = "faq";
+        public const string Build = "build";
     }
 
     /// <summary>The changes a version can record.</summary>
