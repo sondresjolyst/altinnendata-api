@@ -12,8 +12,8 @@ using altinnendata_api.Models;
 namespace altinnendata_api.Migrations;
 
 [DbContext(typeof(ApplicationDbContext))]
-[Migration("20261220190438_AddBuildSuggestions")]
-partial class _20261220190438_AddBuildSuggestions
+[Migration("20261220191329_AddBuildSuggestions")]
+partial class _20261220191329_AddBuildSuggestions
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -1028,6 +1028,8 @@ partial class _20261220190438_AddBuildSuggestions
                 b.HasIndex("PcBuildId");
 
                 b.HasIndex("Status", "CreatedAt");
+
+                b.HasIndex("Status", "DecidedAt");
 
                 b.ToTable("BuildSuggestions");
             });

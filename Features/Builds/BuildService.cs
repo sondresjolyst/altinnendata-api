@@ -366,6 +366,19 @@ namespace altinnendata_api.Features.Builds
             return result.IsValid ? null : ServiceResult<BuildAdminDto>.Invalid(result.ToDictionary());
         }
 
+        /// <summary>The message for a catalog part or part category id that does not exist, or null when all exist.</summary>
+        internal async Task<string?> UnknownCatalogReferenceAsync(CreateBuildDto input, CancellationToken ct)
+        {
+            var partIds = input.Components.Where(c => c.ComponentPartId != null).Select(c => c.ComponentPartId!.Value).Distinct().ToList();
+            if (partIds.Count > 0 && await db.ComponentParts.CountAsync(p => partIds.Contains(p.Id), ct) != partIds.Count)
+                return "That catalog part does not exist. Use a componentPartId from list_catalog.";
+
+            var categoryIds = input.Components.Where(c => c.ComponentCategoryId != null).Select(c => c.ComponentCategoryId!.Value).Distinct().ToList();
+            if (categoryIds.Count > 0 && await db.ComponentCategories.CountAsync(c => categoryIds.Contains(c.Id), ct) != categoryIds.Count)
+                return "That part category does not exist. Use a category id from list_catalog.";
+            return null;
+        }
+
         /// <summary>The message for a class or condition id that does not exist, or null when all exist.</summary>
         internal async Task<string?> UnknownReferenceAsync(CreateBuildDto input, CancellationToken ct)
         {

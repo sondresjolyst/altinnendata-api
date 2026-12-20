@@ -176,7 +176,8 @@ namespace altinnendata_api.Features.Mcp
                     var blocks = input.Translations.Select(t => new LocaleBlocks(Locales.Normalize(t.Locale), [])).ToList();
                     return ToolErrors.Invalid(validation.ToDictionary(), blocks);
                 }
-                if (await builds.UnknownReferenceAsync(input, ct) is { } unknown)
+                // A suggestion that names a missing class, condition, part or category could never be approved.
+                if ((await builds.UnknownReferenceAsync(input, ct) ?? await builds.UnknownCatalogReferenceAsync(input, ct)) is { } unknown)
                 {
                     await CleanUpAsync(id);
                     return ToolResults.Error(unknown);

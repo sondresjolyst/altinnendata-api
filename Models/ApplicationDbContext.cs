@@ -338,6 +338,9 @@ namespace altinnendata_api.Models
             modelBuilder.Entity<BuildSuggestion>()
                 .HasIndex(s => new { s.Status, s.CreatedAt });
 
+            modelBuilder.Entity<BuildSuggestion>()
+                .HasIndex(s => new { s.Status, s.DecidedAt });
+
             modelBuilder.Entity<BuildSuggestionImage>()
                 .HasKey(i => new { i.BuildSuggestionId, i.ContentImageId });
 
@@ -347,7 +350,8 @@ namespace altinnendata_api.Models
                 .HasForeignKey(i => i.BuildSuggestionId)
                 .OnDelete(DeleteBehavior.Cascade);
 
-            // Restrict, like a version image: the image goes when pruning drops the last suggestion that holds it.
+            // Restrict, like a version image: an image a kept suggestion holds cannot be deleted directly. It can go
+            // through the orphan cleanup only after the last suggestion that holds it is removed.
             modelBuilder.Entity<BuildSuggestionImage>()
                 .HasOne(i => i.ContentImage)
                 .WithMany()

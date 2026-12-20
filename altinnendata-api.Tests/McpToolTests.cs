@@ -145,6 +145,9 @@ public sealed class McpToolHost(PostgresDatabase postgres) : IAsyncLifetime
                 ["RateLimiting:Rules:11:Limit"] = "100000",
                 ["RateLimiting:Rules:12:Limit"] = "100000",
                 ["RateLimiting:Rules:13:Limit"] = "100000",
+                ["RateLimiting:Rules:14:Limit"] = "100000",
+                ["RateLimiting:Rules:15:Limit"] = "100000",
+                ["RateLimiting:Rules:16:Limit"] = "100000",
             }));
             builder.ConfigureServices(services =>
             {

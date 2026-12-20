@@ -7,7 +7,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace altinnendata_api.Migrations;
 
 /// <inheritdoc />
-public partial class _20261220190438_AddBuildSuggestions : Migration
+public partial class _20261220191329_AddBuildSuggestions : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -79,6 +79,11 @@ public partial class _20261220190438_AddBuildSuggestions : Migration
             name: "IX_BuildSuggestions_Status_CreatedAt",
             table: "BuildSuggestions",
             columns: new[] { "Status", "CreatedAt" });
+
+        migrationBuilder.CreateIndex(
+            name: "IX_BuildSuggestions_Status_DecidedAt",
+            table: "BuildSuggestions",
+            columns: new[] { "Status", "DecidedAt" });
     }
 
     /// <inheritdoc />

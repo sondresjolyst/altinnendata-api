@@ -656,4 +656,38 @@ public class McpBuildToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal(other, ids[0]);
         Assert.Equal(imageId, ids[2]);
     }
+
+    [Fact]
+    public async Task Suggest_putting_a_build_on_sale_with_a_part_without_condition_is_refused()
+    {
+        var (id, _, _) = await SeedPublishedAsync();
+
+        var error = Error(await SuggestAsync(id, new
+        {
+            published = true,
+            priceNok = 9000,
+            availability = "Available",
+            components = new[] { new { name = "Ryzen 5", sortOrder = 0 } },
+        }));
+
+        Assert.StartsWith("Nothing was saved.", error);
+        Assert.Contains(BuildValidator<CreateBuildDto>.ConditionRequiredMessage, error);
+        Assert.Empty(await SuggestionsAsync(id));
+    }
+
+    [Theory]
+    [InlineData("part", "That catalog part does not exist. Use a componentPartId from list_catalog.")]
+    [InlineData("category", "That part category does not exist. Use a category id from list_catalog.")]
+    public async Task Suggest_naming_a_missing_catalog_part_or_category_is_refused(string kind, string message)
+    {
+        var (id, conditionId, _) = await SeedPublishedAsync();
+        object part = kind == "part"
+            ? new { componentPartId = int.MaxValue, componentConditionId = conditionId, sortOrder = 0 }
+            : new { name = "Ryzen 5", componentCategoryId = int.MaxValue, componentConditionId = conditionId, sortOrder = 0 };
+
+        var error = Error(await SuggestAsync(id, new { components = new[] { part } }));
+
+        Assert.Equal(message, error);
+        Assert.Empty(await SuggestionsAsync(id));
+    }
 }
