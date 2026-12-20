@@ -317,13 +317,20 @@ namespace altinnendata_api.Features.Mcp
             {
                 build.Id,
                 build.Slug,
+                UpdatedAt = UtcMillis(build.UpdatedAt),
+                IsDraft = await BuildService.IsMcpDraftAsync(db, build, ct),
                 build.Published,
                 Availability = build.Availability.ToString(),
                 build.PriceNok,
                 build.Category,
+                build.BuildClassId,
                 BuildClass = BuildMapping.ClassRef(build, Locales.Default)?.Name,
                 build.BuiltOn,
                 build.SoldOn,
+                build.FinnUrl,
+                build.SortOrder,
+                Images = build.Images.OrderBy(i => i.SortOrder).ThenBy(i => i.Id)
+                    .Select(i => new { Id = i.ContentImageId, Url = McpLinks.Image(config, i.ContentImageId) }),
                 PublicUrl = build.Published ? SiteLinks.Build(config, build.Slug) : null,
                 Translations = build.Translations
                     .OrderBy(t => t.Locale == Locales.Default ? 0 : 1).ThenBy(t => t.Locale)
@@ -331,10 +338,27 @@ namespace altinnendata_api.Features.Mcp
                 Parts = build.Components.OrderBy(c => c.SortOrder).ThenBy(c => c.Id).Select(c =>
                 {
                     var part = BuildMapping.ToComponentDto(c, Locales.Default);
-                    return new { part.Name, Category = part.CategoryName, Condition = part.Condition?.Name, part.Details };
+                    return new
+                    {
+                        c.Id,
+                        c.ComponentPartId,
+                        c.ComponentCategoryId,
+                        c.ComponentConditionId,
+                        part.Name,
+                        Category = part.CategoryName,
+                        Condition = part.Condition?.Name,
+                        part.Details,
+                        Translations = c.Translations.OrderBy(t => t.Locale == Locales.Default ? 0 : 1).ThenBy(t => t.Locale)
+                            .Select(t => new { t.Locale, t.Name, t.Details }),
+                    };
                 }),
             });
         }
+
+        /// <summary>The time as ISO 8601 UTC to the millisecond, the precision the build save compares at.</summary>
+        private static string UtcMillis(DateTime value) =>
+            (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value)
+                .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
         [McpServerTool(Name = "list_catalog", Title = "List the parts catalog", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
         [Description("Lists the parts catalog in pages of parts, ordered by category, manufacturer and name. Each part has its category, manufacturer and details. Returns { total, offset, items, categories }, where categories lists every category with its Norwegian name.")]

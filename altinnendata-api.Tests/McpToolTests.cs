@@ -798,7 +798,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.False(string.IsNullOrEmpty(parts[0].GetProperty("category").GetString()));
         Assert.Equal("Eget kabinett", parts[1].GetProperty("name").GetString());
         Assert.Equal("Lang tekst.", detail.GetProperty("translations")[0].GetProperty("description").GetString());
-        var raw = detail.GetRawText() + builds.GetRawText();
+        var raw = (detail.GetRawText() + builds.GetRawText()).Replace("sortOrder", "", StringComparison.Ordinal);
         Assert.DoesNotContain("held", raw, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("order", raw, StringComparison.OrdinalIgnoreCase);
 
@@ -815,6 +815,85 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var listedCondition = conditions.EnumerateArray().Single(c => c.GetProperty("id").GetInt32() == conditionId);
         Assert.Equal("Brukt", listedCondition.GetProperty("name").GetString());
         Assert.Equal("Used", listedCondition.GetProperty("nameEn").GetString());
+    }
+
+    [Fact]
+    public async Task Get_build_returns_every_editable_field_with_ids_and_updated_at()
+    {
+        var imageA = await NewImageAsync();
+        var imageB = await NewImageAsync();
+        int buildId, partId, conditionId, categoryId;
+        DateTime updatedAt;
+        await using (var db = host.NewDb())
+        {
+            var category = await db.ComponentCategories.OrderBy(c => c.SortOrder).FirstAsync(Ct);
+            var condition = new ComponentCondition
+            {
+                Key = $"brukt-{Guid.NewGuid():N}"[..20],
+                Translations = [new() { Locale = "no", Name = "Brukt" }],
+            };
+            var part = new ComponentPart { CategoryId = category.Id, Name = "Ryzen 5 5600", Details = "6 kjerner" };
+            db.ComponentParts.Add(part);
+            db.ComponentConditions.Add(condition);
+            await db.SaveChangesAsync(Ct);
+            var build = new PcBuild
+            {
+                Slug = $"bygg-{Guid.NewGuid():N}", Published = false, PriceNok = 9000, Category = "gaming", SortOrder = 4,
+                BuiltOn = new DateOnly(2026, 1, 2), FinnUrl = "https://www.finn.no/1", Availability = BuildAvailability.Available,
+                Translations =
+                [
+                    new PcBuildTranslation { Locale = "no", Title = "Norsk", Summary = "S", Description = "D" },
+                    new PcBuildTranslation { Locale = "en", Title = "English" },
+                ],
+                Components =
+                [
+                    new PcBuildComponent
+                    {
+                        ComponentPartId = part.Id, ComponentConditionId = condition.Id, SortOrder = 0,
+                        Translations = [new PcBuildComponentTranslation { Locale = "en", Name = "CPU", Details = "Fast" }],
+                    },
+                ],
+                Images =
+                [
+                    new PcBuildImage { ContentImageId = imageB, SortOrder = 1 },
+                    new PcBuildImage { ContentImageId = imageA, SortOrder = 0 },
+                ],
+            };
+            db.PcBuilds.Add(build);
+            await db.SaveChangesAsync(Ct);
+            buildId = build.Id;
+            updatedAt = build.UpdatedAt;
+            partId = part.Id;
+            conditionId = condition.Id;
+            categoryId = category.Id;
+        }
+
+        var detail = Json(await CallAsync("get_build", new() { ["id"] = buildId }));
+        Assert.Equal(updatedAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture),
+            detail.GetProperty("updatedAt").GetString());
+        Assert.Equal("gaming", detail.GetProperty("category").GetString());
+        Assert.Equal(9000, detail.GetProperty("priceNok").GetInt32());
+        Assert.Equal("2026-01-02", detail.GetProperty("builtOn").GetString());
+        Assert.Equal("https://www.finn.no/1", detail.GetProperty("finnUrl").GetString());
+        Assert.Equal("Available", detail.GetProperty("availability").GetString());
+        Assert.False(detail.GetProperty("published").GetBoolean());
+        Assert.Equal(4, detail.GetProperty("sortOrder").GetInt32());
+        Assert.True(detail.GetProperty("isDraft").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, detail.GetProperty("buildClassId").ValueKind);
+        Assert.Equal(["no", "en"], detail.GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("locale").GetString()));
+
+        var firstPart = detail.GetProperty("parts")[0];
+        Assert.Equal(partId, firstPart.GetProperty("componentPartId").GetInt32());
+        Assert.Equal(conditionId, firstPart.GetProperty("componentConditionId").GetInt32());
+        Assert.Equal(JsonValueKind.Null, firstPart.GetProperty("componentCategoryId").ValueKind);
+        Assert.Equal("CPU", firstPart.GetProperty("translations")[0].GetProperty("name").GetString());
+        Assert.Equal("Fast", firstPart.GetProperty("translations")[0].GetProperty("details").GetString());
+        Assert.False(string.IsNullOrEmpty(firstPart.GetProperty("name").GetString()));
+        Assert.True(categoryId > 0);
+
+        var images = detail.GetProperty("images").EnumerateArray().ToList();
+        Assert.Equal([imageA, imageB], images.Select(i => i.GetProperty("id").GetString()));
+        Assert.EndsWith("/content-images/" + imageA, images[0].GetProperty("url").GetString());
     }
 
     [Fact]
