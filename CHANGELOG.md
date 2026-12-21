@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.25.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.24.0...v1.25.0) (2026-12-21)
+
+
+### Features
+
+* **mcp:** suggest changes to published articles and FAQ items for approval ([#232](https://github.com/sondresjolyst/altinnendata-api/issues/232)) ([640b263](https://github.com/sondresjolyst/altinnendata-api/commit/640b263cd25a4229a332620fba55a07b1cc28b72))
+
 ## [1.24.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.23.0...v1.24.0) (2026-12-20)
 
 
