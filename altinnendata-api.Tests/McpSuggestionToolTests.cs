@@ -241,7 +241,7 @@ public class McpSuggestionToolTests(McpToolHost host) : TestBase, IClassFixture<
         }));
 
         var failure = Assert.Single(result.GetProperty("imageFailures").EnumerateArray()).GetString()!;
-        Assert.Contains(ContentWriteTools.HiddenImageLeftOut, failure);
+        Assert.Equal($"{McpToolHost.SiteBase}/content-images/{hiddenImage}: {ContentWriteTools.HiddenImageLeftOut}", failure);
         var suggestion = Assert.Single(await SuggestionsAsync(ContentEntityTypes.Article, id));
         Assert.DoesNotContain("Prøver å vise", suggestion.Snapshot);
         var proposed = SectionsOf(ArticleSnapshotOf(suggestion.Snapshot));
@@ -253,6 +253,58 @@ public class McpSuggestionToolTests(McpToolHost host) : TestBase, IClassFixture<
         Assert.Equal("Ny intro.", after[0].GetProperty("body").GetString());
         SameSections(before.Where(Hidden), after.Where(Hidden));
         Assert.Equal([1, 3], Enumerable.Range(0, after.Length).Where(i => Hidden(after[i])));
+    }
+
+    /// <summary>
+    /// Suggests the seeded article's body after <paramref name="change"/>, with the visible text changed too, and returns
+    /// the result, the base sections and the stored proposal's sections.
+    /// </summary>
+    private async Task<(JsonElement Result, JsonElement[] Base, JsonElement[] Proposed)> SuggestBodyAsync(Func<string, string> change)
+    {
+        var (id, _) = await SeedHiddenAsync();
+        var before = SectionsOf(await ArticleAsync(id));
+        var markdown = change(MarkdownOf(await GetArticleAsync(id)).Replace("Synlig.", "Endret."));
+        var result = Json(await SuggestArticleAsync(id, new() { ["markdown"] = markdown }));
+        var suggestion = Assert.Single(await SuggestionsAsync(ContentEntityTypes.Article, id));
+        SameSections(before, SectionsOf(ArticleSnapshotOf(suggestion.BaseSnapshot!)));
+        return (result, before, SectionsOf(ArticleSnapshotOf(suggestion.Snapshot)));
+    }
+
+    private static int[] Ints(JsonElement result, string name) =>
+        result.GetProperty(name).EnumerateArray().Select(e => e.GetInt32()).ToArray();
+
+    [Fact]
+    public async Task A_placeholder_for_no_hidden_block_is_ignored_and_the_hidden_blocks_stay()
+    {
+        var (result, before, proposed) = await SuggestBodyAsync(m => m.Replace("Intro.", "Intro.\n\n<!-- hidden block 99 -->\n\n<!-- hidden block 0 -->"));
+
+        Assert.Equal([99, 0], Ints(result, "ignoredPlaceholders"));
+        Assert.Empty(Ints(result, "keptHiddenBlocks"));
+        SameSections(before.Where(Hidden), proposed.Where(Hidden));
+        Assert.Equal([1, 3], Enumerable.Range(0, proposed.Length).Where(i => Hidden(proposed[i])));
+    }
+
+    [Fact]
+    public async Task A_duplicated_placeholder_puts_the_hidden_block_back_once()
+    {
+        var (result, before, proposed) = await SuggestBodyAsync(m => m + "\n\n<!-- hidden block 1 -->");
+
+        Assert.Equal([1], Ints(result, "ignoredPlaceholders"));
+        Assert.Empty(Ints(result, "keptHiddenBlocks"));
+        SameSections(before.Where(Hidden), proposed.Where(Hidden));
+        Assert.Equal(4, proposed.Length);
+    }
+
+    [Fact]
+    public async Task A_moved_placeholder_moves_the_hidden_block_unchanged()
+    {
+        var (result, before, proposed) = await SuggestBodyAsync(m =>
+            m.Replace("<!-- hidden block 1 -->\n\n", "") + "\n\n<!-- hidden block 1 -->");
+
+        Assert.Empty(Ints(result, "ignoredPlaceholders"));
+        Assert.Empty(Ints(result, "keptHiddenBlocks"));
+        SameSections([before[3], before[1]], proposed.Where(Hidden));
+        Assert.Equal("t1", proposed[^1].GetProperty("id").GetString());
     }
 
     [Fact]

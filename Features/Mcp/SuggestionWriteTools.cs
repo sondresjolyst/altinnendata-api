@@ -41,7 +41,7 @@ namespace altinnendata_api.Features.Mcp
         public static readonly string TooManyFaqSuggestions = SuggestionToolText.TooMany("This question");
 
         public const string HiddenImageLeftOut =
-            "the image is only in a hidden block, which only the owner can change. The line was left out.";
+            "This image is already in the text or only in a hidden block, so the line was left out.";
 
         private const string ReasonHelp =
             "Required. Why the change is needed, at most 1000 characters. The owner reads it before approving.";

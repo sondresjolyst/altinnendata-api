@@ -369,7 +369,8 @@ namespace altinnendata_api.Features.Mcp
         /// <summary>
         /// The sections of one locale. <see cref="KeptHidden"/> are hidden blocks whose placeholder was missing, so they
         /// were added at the end. <see cref="Ignored"/> are placeholders that named no hidden block.
-        /// <see cref="HiddenImagesLeftOut"/> are image lines left out because the image is only in a hidden block.
+        /// <see cref="HiddenImagesLeftOut"/> are image lines left out because they would make a new hidden block: the
+        /// image is in a hidden block and has no visible block left to reuse in this text.
         /// </summary>
         private sealed record MergedSections(
             JsonElement Json, List<string> Kinds, List<int> KeptHidden, List<int> Ignored, List<string> HiddenImagesLeftOut);
@@ -380,7 +381,7 @@ namespace altinnendata_api.Features.Mcp
         /// assistant can neither change, remove nor show one. A visible image already in <paramref name="existing"/>
         /// keeps its caption, text and layout. An image found only among the hidden blocks stays hidden. An image that
         /// could not be added is left out, so it never shows as text. With <paramref name="newHiddenImages"/> false, an
-        /// image line whose image is only in a hidden block is left out too, so no new hidden block is made at all.
+        /// image line that would copy a hidden image into a new hidden block is left out too, so no new hidden block is made at all.
         /// </summary>
         private MergedSections Sections(
             IReadOnlyList<MarkdownBlock> markdown, ImageState state, JsonElement? existing, bool newHiddenImages = true)
