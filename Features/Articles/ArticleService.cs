@@ -33,6 +33,10 @@ namespace altinnendata_api.Features.Articles
         private const string AdminOnly = "Only an admin can restore or delete content.";
         private const string DefaultSlug = "artikkel";
 
+        /// <summary>The 409 for a save from a form loaded before the article was last saved. The admin form knows the code.</summary>
+        private const string ChangedCode = "articleChanged";
+        private const string ChangedMessage = "The article was changed by someone else. Reload the page and try again.";
+
         /// <summary>Leaves room for a numbered suffix inside the slug column.</summary>
         private const int MaxBaseSlug = ArticleInputValidator.MaxSlug - 10;
 
@@ -110,7 +114,7 @@ namespace altinnendata_api.Features.Articles
             input = ForSource(input, source);
             if (await ValidateAsync(input, ct) is { } invalid) return invalid;
 
-            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, validate: false, lockRow: false, summary: null, claim: null, ct);
+            return await SaveWithRetryAsync(id, _ => input, input.ExpectedUpdatedAt, source, requireUnpublished, restoring: null, validate: false, lockRow: false, summary: null, claim: null, ct);
         }
 
         /// <summary>
@@ -120,7 +124,7 @@ namespace altinnendata_api.Features.Articles
         /// </summary>
         public Task<ServiceResult<ArticleAdminDto>> UpdateAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, CancellationToken ct) =>
-            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), null, source, requireUnpublished,
                 restoring: null, validate: true, lockRow: false, summary: null, claim: null, ct);
 
         /// <summary>
@@ -133,7 +137,7 @@ namespace altinnendata_api.Features.Articles
         public Task<ServiceResult<ArticleAdminDto>> UpdateAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, string? summary,
             CancellationToken ct, Func<CancellationToken, Task<bool>>? claim = null) =>
-            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), null, source, requireUnpublished,
                 restoring: null, validate: true, lockRow: true, summary, claim, ct);
 
         /// <summary>
@@ -148,7 +152,7 @@ namespace altinnendata_api.Features.Articles
             if (version == null) return ServiceResult<ArticleAdminDto>.Missing();
 
             var snapshot = JsonSerializer.Deserialize<ArticleSnapshot>(version.Snapshot, ContentVersionService.SnapshotOptions)!;
-            return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { Published = current.Published }, source,
+            return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { Published = current.Published }, null, source,
                 requireUnpublished: false, restoring: number, validate: true, lockRow: false, summary: null, claim: null, ct);
         }
 
@@ -200,14 +204,14 @@ namespace altinnendata_api.Features.Articles
         /// another writer committed while it ran. Either way the stopped attempt has saved nothing.
         /// </summary>
         private async Task<ServiceResult<ArticleAdminDto>> SaveWithRetryAsync(
-            int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
+            int id, Func<Article, ArticleInput> inputFor, DateTime? expectedUpdatedAt, ChangeSource source, bool requireUnpublished, int? restoring,
             bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, validate, lockRow, summary, claim, ct);
+                    return await SaveAsync(id, inputFor, expectedUpdatedAt, source, requireUnpublished, restoring, validate, lockRow, summary, claim, ct);
                 }
                 catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
                 {
@@ -229,7 +233,7 @@ namespace altinnendata_api.Features.Articles
         /// records the version. <paramref name="restoring"/> is the version number a restore puts back.
         /// </summary>
         private async Task<ServiceResult<ArticleAdminDto>> SaveAsync(
-            int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
+            int id, Func<Article, ArticleInput> inputFor, DateTime? expectedUpdatedAt, ChangeSource source, bool requireUnpublished, int? restoring,
             bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             List<string> dropped;
@@ -238,7 +242,7 @@ namespace altinnendata_api.Features.Articles
             {
                 // A guarded write, a restore and a locked update decide from the current state, so they hold the row
                 // while they read it.
-                if ((requireUnpublished || restoring != null || lockRow) && db.Database.IsRelational())
+                if ((requireUnpublished || restoring != null || lockRow || expectedUpdatedAt != null) && db.Database.IsRelational())
                     await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Articles\" WHERE \"Id\" = {id} FOR UPDATE", ct);
 
                 // Read before the article, so a writer that commits after the read is seen by the check below.
@@ -251,6 +255,9 @@ namespace altinnendata_api.Features.Articles
                     .AsSplitQuery()
                     .FirstOrDefaultAsync(a => a.Id == id, ct);
                 if (article == null) return ServiceResult<ArticleAdminDto>.Missing();
+                // A form opened before another save, such as an approved suggestion, would otherwise undo it.
+                if (expectedUpdatedAt is { } expected && !Timestamps.SameMillisecond(expected, article.UpdatedAt))
+                    return ServiceResult<ArticleAdminDto>.Conflicted(ChangedMessage, ChangedCode);
                 if (requireUnpublished && article.Published) return ServiceResult<ArticleAdminDto>.Refused();
 
                 var input = inputFor(article);

@@ -64,7 +64,14 @@ namespace altinnendata_api.Features.Articles
     /// An article as the admin editor saves it. A blank <c>Slug</c> keeps the current slug, or on create
     /// takes one from the Norwegian title.
     /// </summary>
-    public record ArticleInput(string? Slug, bool Published, string? CoverImageId, List<ArticleTranslationInput> Translations);
+    public record ArticleInput(string? Slug, bool Published, string? CoverImageId, List<ArticleTranslationInput> Translations)
+    {
+        /// <summary>
+        /// The <c>UpdatedAt</c> the edit form loaded. When given on an update and the article has been saved since,
+        /// the update is refused. Left null, the check is skipped. Create ignores it.
+        /// </summary>
+        public DateTime? ExpectedUpdatedAt { get; init; }
+    }
 
     public class ArticleInputValidator : AbstractValidator<ArticleInput>
     {

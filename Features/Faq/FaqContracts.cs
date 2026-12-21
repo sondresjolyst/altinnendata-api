@@ -24,7 +24,14 @@ namespace altinnendata_api.Features.Faq
     public record FaqTranslationInput(string Locale, string Question, string Answer);
 
     /// <summary>A FAQ item as the admin editor saves it. New items go last in the order.</summary>
-    public record FaqInput(string Anchor, bool IsPublished, List<FaqTranslationInput> Translations);
+    public record FaqInput(string Anchor, bool IsPublished, List<FaqTranslationInput> Translations)
+    {
+        /// <summary>
+        /// The <c>UpdatedAt</c> the edit form loaded. When given on an update and the item has been saved since,
+        /// the update is refused. Left null, the check is skipped. Create ignores it.
+        /// </summary>
+        public DateTime? ExpectedUpdatedAt { get; init; }
+    }
 
     /// <summary>Every FAQ item id once, in the order the page shows them.</summary>
     public record FaqOrderInput(List<int> Ids);

@@ -5,6 +5,7 @@ using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Suggestions;
+using altinnendata_api.Helpers;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
 
@@ -25,6 +26,10 @@ namespace altinnendata_api.Features.Faq
     public class FaqService(ApplicationDbContext db, ContentVersionService versions, IValidator<FaqInput> validator)
     {
         private const string AnchorIndex = "IX_FaqItems_Anchor";
+
+        /// <summary>The 409 for a save from a form loaded before the item was last saved. The admin form knows the code.</summary>
+        private const string ChangedCode = "faqChanged";
+        private const string ChangedMessage = "The question was changed by someone else. Reload the page and try again.";
         private const int MaxSaveAttempts = 3;
 
         /// <summary>Restore and delete are admin actions. The MCP tools never call them.</summary>
@@ -81,7 +86,7 @@ namespace altinnendata_api.Features.Faq
             input = ForSource(input, source);
             if (await ValidateAsync(input, ct) is { } invalid) return invalid;
 
-            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, validate: false, lockRow: false, summary: null, claim: null, ct);
+            return await SaveWithRetryAsync(id, _ => input, input.ExpectedUpdatedAt, source, requireUnpublished, restoring: null, validate: false, lockRow: false, summary: null, claim: null, ct);
         }
 
         /// <summary>
@@ -91,7 +96,7 @@ namespace altinnendata_api.Features.Faq
         /// </summary>
         public Task<ServiceResult<FaqAdminDto>> UpdateAsync(
             int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, CancellationToken ct) =>
-            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), null, source, requireUnpublished,
                 restoring: null, validate: true, lockRow: false, summary: null, claim: null, ct);
 
         /// <summary>
@@ -104,7 +109,7 @@ namespace altinnendata_api.Features.Faq
         public Task<ServiceResult<FaqAdminDto>> UpdateAsync(
             int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, string? summary,
             CancellationToken ct, Func<CancellationToken, Task<bool>>? claim = null) =>
-            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), null, source, requireUnpublished,
                 restoring: null, validate: true, lockRow: true, summary, claim, ct);
 
         /// <summary>
@@ -119,7 +124,7 @@ namespace altinnendata_api.Features.Faq
             if (version == null) return ServiceResult<FaqAdminDto>.Missing();
 
             var snapshot = JsonSerializer.Deserialize<FaqSnapshot>(version.Snapshot, ContentVersionService.SnapshotOptions)!;
-            return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { IsPublished = current.IsPublished }, source,
+            return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { IsPublished = current.IsPublished }, null, source,
                 requireUnpublished: false, restoring: number, validate: true, lockRow: false, summary: null, claim: null, ct);
         }
 
@@ -166,14 +171,14 @@ namespace altinnendata_api.Features.Faq
         /// another writer committed while it ran. Either way the stopped attempt has saved nothing.
         /// </summary>
         private async Task<ServiceResult<FaqAdminDto>> SaveWithRetryAsync(
-            int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
+            int id, Func<FaqItem, FaqInput> inputFor, DateTime? expectedUpdatedAt, ChangeSource source, bool requireUnpublished, int? restoring,
             bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, validate, lockRow, summary, claim, ct);
+                    return await SaveAsync(id, inputFor, expectedUpdatedAt, source, requireUnpublished, restoring, validate, lockRow, summary, claim, ct);
                 }
                 catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
                 {
@@ -195,7 +200,7 @@ namespace altinnendata_api.Features.Faq
         /// records the version. <paramref name="restoring"/> is the version number a restore puts back.
         /// </summary>
         private async Task<ServiceResult<FaqAdminDto>> SaveAsync(
-            int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
+            int id, Func<FaqItem, FaqInput> inputFor, DateTime? expectedUpdatedAt, ChangeSource source, bool requireUnpublished, int? restoring,
             bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             IReadOnlyList<string> pruned;
@@ -203,7 +208,7 @@ namespace altinnendata_api.Features.Faq
             {
                 // A guarded write, a restore and a locked update decide from the current state, so they hold the row
                 // while they read it.
-                if ((requireUnpublished || restoring != null || lockRow) && db.Database.IsRelational())
+                if ((requireUnpublished || restoring != null || lockRow || expectedUpdatedAt != null) && db.Database.IsRelational())
                     await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"FaqItems\" WHERE \"Id\" = {id} FOR UPDATE", ct);
 
                 // Read before the item, so a writer that commits after the read is seen by the check below.
@@ -211,6 +216,9 @@ namespace altinnendata_api.Features.Faq
 
                 var item = await db.FaqItems.Include(f => f.Translations).FirstOrDefaultAsync(f => f.Id == id, ct);
                 if (item == null) return ServiceResult<FaqAdminDto>.Missing();
+                // A form opened before another save, such as an approved suggestion, would otherwise undo it.
+                if (expectedUpdatedAt is { } expected && !Timestamps.SameMillisecond(expected, item.UpdatedAt))
+                    return ServiceResult<FaqAdminDto>.Conflicted(ChangedMessage, ChangedCode);
                 if (requireUnpublished && item.IsPublished) return ServiceResult<FaqAdminDto>.Refused();
 
                 var input = inputFor(item);

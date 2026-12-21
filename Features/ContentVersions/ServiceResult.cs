@@ -1,3 +1,5 @@
+using altinnendata_api.Features.Shop;
+
 namespace altinnendata_api.Features.ContentVersions
 {
     /// <summary>
@@ -10,6 +12,9 @@ namespace altinnendata_api.Features.ContentVersions
         public T? Value { get; private init; }
         public IDictionary<string, string[]>? ValidationErrors { get; private init; }
         public string? Conflict { get; private init; }
+
+        /// <summary>A code the admin form knows for this <see cref="Conflict"/>, sent with the 409. Null for a plain one.</summary>
+        public string? ConflictCode { get; private init; }
         public string? Error { get; private init; }
         public bool NotFound { get; private init; }
 
@@ -21,7 +26,7 @@ namespace altinnendata_api.Features.ContentVersions
 
         public static ServiceResult<T> Ok(T value) => new() { Value = value };
         public static ServiceResult<T> Invalid(IDictionary<string, string[]> errors) => new() { ValidationErrors = errors };
-        public static ServiceResult<T> Conflicted(string message) => new() { Conflict = message };
+        public static ServiceResult<T> Conflicted(string message, string? code = null) => new() { Conflict = message, ConflictCode = code };
         public static ServiceResult<T> Failed(string message) => new() { Error = message };
         public static ServiceResult<T> Missing() => new() { NotFound = true };
         public static ServiceResult<T> Refused() => new() { PublishedRefused = true };
@@ -37,7 +42,10 @@ namespace altinnendata_api.Features.ContentVersions
         {
             if (result.ValidationErrors != null) return TypedResults.ValidationProblem(result.ValidationErrors);
             if (result.NotFound) return TypedResults.NotFound();
-            if (result.Conflict != null) return TypedResults.Problem(result.Conflict, statusCode: StatusCodes.Status409Conflict);
+            if (result.Conflict != null)
+                return result.ConflictCode != null
+                    ? ShopProblems.Code(StatusCodes.Status409Conflict, result.ConflictCode, result.Conflict)
+                    : TypedResults.Problem(result.Conflict, statusCode: StatusCodes.Status409Conflict);
             if (result.Error != null) return TypedResults.Problem(result.Error, statusCode: StatusCodes.Status400BadRequest);
             if (result.PublishedRefused) return TypedResults.Problem(PublishedMessage, statusCode: StatusCodes.Status409Conflict);
             return success(result.Value!);
