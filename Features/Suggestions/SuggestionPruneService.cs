@@ -36,7 +36,10 @@ namespace altinnendata_api.Features.Suggestions
         }
     }
 
-    /// <summary>Runs <see cref="SuggestionPrune"/> at start and then once a day.</summary>
+    /// <summary>
+    /// Marks the pending suggestions that can no longer be approved as outdated, then runs <see cref="SuggestionPrune"/>,
+    /// at start and then once a day.
+    /// </summary>
     public sealed class SuggestionPruneService(
         IServiceScopeFactory scopes,
         TimeProvider time,
@@ -62,6 +65,8 @@ namespace altinnendata_api.Features.Suggestions
                 using var scope = scopes.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 var images = scope.ServiceProvider.GetRequiredService<IContentImageService>();
+                // A pending suggestion whose item is gone is marked outdated here, so a later run can prune it.
+                await scope.ServiceProvider.GetRequiredService<SuggestionService>().MarkStaleAsync(null, null, ct);
                 var deleted = await SuggestionPrune.PruneAsync(db, images, time.GetUtcNow().UtcDateTime, ct);
                 if (deleted > 0)
                     log.LogInformation("Deleted {Count} decided suggestions older than {Days} days", deleted, SuggestionPrune.KeepFor.TotalDays);

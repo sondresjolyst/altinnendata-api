@@ -1335,4 +1335,15 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal("a", ContentReadTools.CutToBytes("a👍🏽", 8));
         Assert.Equal("a👍🏽", ContentReadTools.CutToBytes("a👍🏽", 9));
     }
+
+    [Fact]
+    public async Task List_suggestions_refuses_an_id_without_a_type()
+    {
+        await using var client = await host.ClientAsync(host.ReadToken);
+
+        var result = await client.CallToolAsync("list_suggestions", new Dictionary<string, object?> { ["id"] = 1 }, cancellationToken: Ct);
+
+        Assert.True(result.IsError);
+        Assert.Equal("Give type together with id.", Text(result));
+    }
 }

@@ -3,6 +3,8 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
@@ -792,5 +794,54 @@ public class SuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.True(await read.ContentImages.AnyAsync(i => i.Id == shared, Ct));
         Assert.True(await read.ContentImages.AnyAsync(i => i.Id == youngImage, Ct));
         Assert.True(await read.ContentImages.AnyAsync(i => i.Id == pendingImage, Ct));
+    }
+
+    /// <summary>A pending suggestion for a build id that does not exist, as one stored while its build was deleted.</summary>
+    private static async Task<int> OrphanAsync(ApplicationDbContext db)
+    {
+        var orphan = new ContentSuggestion
+        {
+            EntityType = ContentEntityTypes.Build, EntityId = int.MaxValue, BaseUpdatedAt = DateTime.UtcNow,
+            Snapshot = "{}", BaseSnapshot = "{}", Reason = "Prisen er for høy", ClientName = "Claude"
+        };
+        db.ContentSuggestions.Add(orphan);
+        await db.SaveChangesAsync(Ct);
+        db.ChangeTracker.Clear();
+        return orphan.Id;
+    }
+
+    [Fact]
+    public async Task A_pending_suggestion_for_a_missing_build_is_outdated_and_not_counted()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        await SuggestAsync(db, build, Cheaper(build));
+        var orphan = await OrphanAsync(db);
+
+        var count = Assert.IsType<Ok<SuggestionCountDto>>(await SuggestionEndpoints.Count(Service(db), Ct)).Value!;
+
+        Assert.Equal(1, count.Pending);
+        var after = await ReadSuggestionAsync(db, orphan);
+        Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Changed), (after.Status, after.OutdatedReason));
+        Assert.NotNull(after.DecidedAt);
+    }
+
+    [Fact]
+    public async Task The_prune_run_marks_a_pending_suggestion_for_a_missing_build_outdated()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var orphan = await OrphanAsync(db);
+        var services = new ServiceCollection();
+        services.AddSingleton(db);
+        services.AddSingleton(CreateImageService(db));
+        services.AddScoped(_ => CreateSuggestionService(db));
+        await using var provider = services.BuildServiceProvider();
+        var run = new SuggestionPruneService(provider.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System,
+            NullLogger<SuggestionPruneService>.Instance);
+
+        await run.RunOnceAsync(Ct);
+
+        var after = await ReadSuggestionAsync(db, orphan);
+        Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Changed), (after.Status, after.OutdatedReason));
     }
 }

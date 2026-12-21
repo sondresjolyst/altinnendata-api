@@ -374,17 +374,20 @@ namespace altinnendata_api.Features.Mcp
             });
         }
 
+        public const string IdWithoutType = "Give type together with id.";
+
         [McpServerTool(Name = "list_suggestions", Title = "List suggested changes", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
         [Description("Lists the suggested changes the owner approves or rejects in admin, newest first: id, entityType (build, article or faq), entityId, the item's Norwegian title, status (pending, approved, rejected or outdated), reason, createdAt, and outdatedReason (held or changed) for one that could not be applied. Returns { total, offset, items }.")]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> ListSuggestions(
             [Description("Only suggestions for this kind of item: build, article or faq. Leave out for all.")] string? type = null,
-            [Description("Only suggestions for the item with this id. Give type with it.")] int? id = null,
+            [Description("Only suggestions for the item with this id. Give type together with it.")] int? id = null,
             [Description(LimitHelp)] int limit = DefaultLimit,
             [Description(OffsetHelp)] int offset = 0,
             CancellationToken ct = default)
         {
             if (type != null && !SuggestionService.Types.Contains(type)) return ToolResults.Error(SuggestionService.UnknownTypeMessage);
+            if (id != null && type == null) return ToolResults.Error(IdWithoutType);
 
             (limit, offset) = Paging(limit, offset);
             var (total, items) = await suggestions.PageAsync(type, id, offset, limit, ct);
