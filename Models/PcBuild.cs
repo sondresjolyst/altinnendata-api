@@ -57,6 +57,5 @@ namespace altinnendata_api.Models
         public ICollection<PcBuildTranslation> Translations { get; set; } = [];
         public ICollection<PcBuildComponent> Components { get; set; } = [];
         public ICollection<PcBuildImage> Images { get; set; } = [];
-        public ICollection<BuildSuggestion> Suggestions { get; set; } = [];
     }
 }

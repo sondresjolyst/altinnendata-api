@@ -10,7 +10,9 @@ using SjolystInnovation.AppKit.Mcp;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.Articles;
 using altinnendata_api.Features.Builds;
+using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Faq;
+using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Models;
 using altinnendata_api.Services;
 
@@ -51,7 +53,7 @@ namespace altinnendata_api.Features.Mcp
     /// Read tools for an AI assistant. They give site content and catalog facts, never orders, customers, users,
     /// enquiries or the change history. Lists come in pages.
     /// </summary>
-    public sealed class ContentReadTools(ApplicationDbContext db, IConfiguration config, BuildSuggestionService suggestions)
+    public sealed class ContentReadTools(ApplicationDbContext db, IConfiguration config, SuggestionService suggestions)
     {
         public const int DefaultLimit = 50;
         public const int MaxLimit = 100;
@@ -331,8 +333,8 @@ namespace altinnendata_api.Features.Mcp
                 build.Slug,
                 UpdatedAt = UtcMillis(build.UpdatedAt),
                 IsDraft = await BuildService.IsMcpDraftAsync(db, build, ct),
-                PendingSuggestions = await db.BuildSuggestions
-                    .CountAsync(s => s.PcBuildId == build.Id && s.Status == BuildSuggestionStatus.Pending, ct),
+                PendingSuggestions = await db.ContentSuggestions.CountAsync(s => s.EntityType == ContentEntityTypes.Build
+                    && s.EntityId == build.Id && s.Status == ContentSuggestionStatus.Pending, ct),
                 build.Published,
                 Availability = build.Availability.ToString(),
                 build.PriceNok,
@@ -372,38 +374,26 @@ namespace altinnendata_api.Features.Mcp
             });
         }
 
-        [McpServerTool(Name = "list_build_suggestions", Title = "List suggested computer changes", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Lists the changes suggested for computers with suggest_build_change, newest first: id, buildId, the computer's Norwegian title, status (pending, approved, rejected or outdated), reason, createdAt, and outdatedReason (held or changed) for one that could not be applied. Returns { total, offset, items }.")]
+        [McpServerTool(Name = "list_suggestions", Title = "List suggested changes", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+        [Description("Lists the suggested changes the owner approves or rejects in admin, newest first: id, entityType (build, article or faq), entityId, the item's Norwegian title, status (pending, approved, rejected or outdated), reason, createdAt, and outdatedReason (held or changed) for one that could not be applied. Returns { total, offset, items }.")]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
-        public async Task<CallToolResult> ListBuildSuggestions(
-            [Description("Only the suggestions for this computer id. Leave out for all.")] int? buildId = null,
+        public async Task<CallToolResult> ListSuggestions(
+            [Description("Only suggestions for this kind of item: build, article or faq. Leave out for all.")] string? type = null,
+            [Description("Only suggestions for the item with this id. Give type with it.")] int? id = null,
             [Description(LimitHelp)] int limit = DefaultLimit,
             [Description(OffsetHelp)] int offset = 0,
             CancellationToken ct = default)
         {
-            await suggestions.MarkStaleAsync(buildId, ct);
-            var query = db.BuildSuggestions.AsNoTracking();
-            if (buildId is { } only) query = query.Where(s => s.PcBuildId == only);
+            if (type != null && !SuggestionService.Types.Contains(type)) return ToolResults.Error(SuggestionService.UnknownTypeMessage);
 
             (limit, offset) = Paging(limit, offset);
-            var total = await query.CountAsync(ct);
-            var rows = await query
-                .OrderByDescending(s => s.CreatedAt).ThenByDescending(s => s.Id)
-                .Skip(offset).Take(limit)
-                .Select(s => new
-                {
-                    s.Id, s.PcBuildId, s.Status, s.Reason, s.CreatedAt, s.OutdatedReason,
-                    Slug = s.PcBuild!.Slug,
-                    Translations = s.PcBuild.Translations.OrderBy(t => t.Id).Select(t => new { t.Locale, t.Title }).ToList(),
-                })
-                .AsSingleQuery()
-                .ToListAsync(ct);
-
-            return ToolResults.Ok(new Page<object>(total, offset, rows.Select(s => (object)new
+            var (total, items) = await suggestions.PageAsync(type, id, offset, limit, ct);
+            return ToolResults.Ok(new Page<object>(total, offset, items.Select(s => (object)new
             {
                 s.Id,
-                BuildId = s.PcBuildId,
-                Title = (s.Translations.FirstOrDefault(t => t.Locale == Locales.Default) ?? s.Translations.FirstOrDefault())?.Title ?? s.Slug,
+                s.EntityType,
+                s.EntityId,
+                s.Title,
                 s.Status,
                 s.Reason,
                 CreatedAt = UtcMillis(s.CreatedAt),

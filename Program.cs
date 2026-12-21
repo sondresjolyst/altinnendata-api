@@ -96,8 +96,9 @@ namespace altinnendata_api
             builder.Services.AddScoped<altinnendata_api.Features.Articles.ArticleService>();
             builder.Services.AddScoped<altinnendata_api.Features.Faq.FaqService>();
             builder.Services.AddScoped<altinnendata_api.Features.Builds.BuildService>();
-            builder.Services.AddScoped<altinnendata_api.Features.Builds.BuildSuggestionService>();
-            builder.Services.AddHostedService<altinnendata_api.Features.Builds.BuildSuggestionPruneService>();
+            builder.Services.AddScoped<altinnendata_api.Features.Suggestions.ISuggestionTarget, altinnendata_api.Features.Suggestions.BuildSuggestionTarget>();
+            builder.Services.AddScoped<altinnendata_api.Features.Suggestions.SuggestionService>();
+            builder.Services.AddHostedService<altinnendata_api.Features.Suggestions.SuggestionPruneService>();
             builder.Services.AddHttpClient("finn")
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             builder.Services.AddHttpClient(altinnendata_api.Features.Mcp.ImageImport.HttpClientName)

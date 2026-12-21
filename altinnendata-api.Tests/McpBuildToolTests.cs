@@ -6,6 +6,7 @@ using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Mcp;
+using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Models;
 using altinnendata_api.Models.Shop;
 using Xunit;
@@ -471,11 +472,11 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
         return seeded;
     }
 
-    private async Task<List<BuildSuggestion>> SuggestionsAsync(int buildId)
+    private async Task<List<ContentSuggestion>> SuggestionsAsync(int buildId)
     {
         await using var db = host.NewDb();
-        return await db.BuildSuggestions.AsNoTracking().Include(s => s.Images)
-            .Where(s => s.PcBuildId == buildId).OrderBy(s => s.Id).ToListAsync(Ct);
+        return await db.ContentSuggestions.AsNoTracking().Include(s => s.Images)
+            .Where(s => s.EntityType == ContentEntityTypes.Build && s.EntityId == buildId).OrderBy(s => s.Id).ToListAsync(Ct);
     }
 
     private async Task<CallToolResult> SuggestAsync(int id, object build, string? reason = "Riktig pris", string? updatedAt = null)
@@ -539,9 +540,9 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
         var suggestion = Assert.Single(await SuggestionsAsync(id));
         await using (var db = host.NewDb())
         {
-            var service = new BuildSuggestionService(db, CreateBuildService(db), TimeProvider.System);
+            var service = CreateSuggestionService(db);
             var detail = (await service.GetAsync(suggestion.Id, Ct))!;
-            var translation = Assert.Single(detail.Proposed.Translations);
+            var translation = Assert.Single(Assert.IsType<BuildAdminDto>(detail.Proposed).Translations);
             Assert.Equal(("no", "Ny tittel"), (translation.Locale, translation.Title));
 
             // The owner sets the same title by hand, so the suggestion has nothing left to do.
@@ -550,11 +551,11 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
             build.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(Ct);
             db.ChangeTracker.Clear();
-            await service.MarkStaleAsync(id, Ct);
+            await service.MarkStaleAsync(ContentEntityTypes.Build, id, Ct);
         }
 
         var after = Assert.Single(await SuggestionsAsync(id));
-        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Changed), (after.Status, after.OutdatedReason));
+        Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Changed), (after.Status, after.OutdatedReason));
     }
 
     [Fact]
@@ -624,14 +625,14 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
         {
             var updatedAt = (await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == id, Ct)).UpdatedAt;
             for (var i = 0; i < 10; i++)
-                db.BuildSuggestions.Add(new BuildSuggestion
+                db.ContentSuggestions.Add(new ContentSuggestion
                 {
-                    PcBuildId = id, BaseUpdatedAt = updatedAt, Snapshot = "{}", Reason = $"Forslag {i}", ClientName = "Claude"
+                    EntityType = ContentEntityTypes.Build, EntityId = id, BaseUpdatedAt = updatedAt, Snapshot = "{}", Reason = $"Forslag {i}", ClientName = "Claude"
                 });
-            db.BuildSuggestions.Add(new BuildSuggestion
+            db.ContentSuggestions.Add(new ContentSuggestion
             {
-                PcBuildId = id, BaseUpdatedAt = updatedAt, Snapshot = "{}", Reason = "Avvist", ClientName = "Claude",
-                Status = BuildSuggestionStatus.Rejected, DecidedAt = DateTime.UtcNow
+                EntityType = ContentEntityTypes.Build, EntityId = id, BaseUpdatedAt = updatedAt, Snapshot = "{}", Reason = "Avvist", ClientName = "Claude",
+                Status = ContentSuggestionStatus.Rejected, DecidedAt = DateTime.UtcNow
             });
             await db.SaveChangesAsync(Ct);
         }
@@ -652,9 +653,9 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
         {
             var updatedAt = (await db.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == id, Ct)).UpdatedAt;
             for (var i = 0; i < 10; i++)
-                db.BuildSuggestions.Add(new BuildSuggestion
+                db.ContentSuggestions.Add(new ContentSuggestion
                 {
-                    PcBuildId = id, BaseUpdatedAt = updatedAt.AddSeconds(-5), Snapshot = "{}", Reason = $"Forslag {i}", ClientName = "Claude"
+                    EntityType = ContentEntityTypes.Build, EntityId = id, BaseUpdatedAt = updatedAt.AddSeconds(-5), Snapshot = "{}", Reason = $"Forslag {i}", ClientName = "Claude"
                 });
             await db.SaveChangesAsync(Ct);
         }
@@ -662,8 +663,8 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
         Json(await SuggestAsync(id, new { priceNok = 1 }));
 
         var suggestions = await SuggestionsAsync(id);
-        Assert.Equal(10, suggestions.Count(s => s.Status == BuildSuggestionStatus.Outdated && s.OutdatedReason == BuildSuggestionOutdatedReason.Changed));
-        Assert.Equal("Riktig pris", Assert.Single(suggestions, s => s.Status == BuildSuggestionStatus.Pending).Reason);
+        Assert.Equal(10, suggestions.Count(s => s.Status == ContentSuggestionStatus.Outdated && s.OutdatedReason == ContentSuggestionOutdatedReason.Changed));
+        Assert.Equal("Riktig pris", Assert.Single(suggestions, s => s.Status == ContentSuggestionStatus.Pending).Reason);
     }
 
     [Fact]
@@ -690,7 +691,7 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
     }
 
     [Fact]
-    public async Task List_build_suggestions_shows_a_suggestion_whose_field_the_build_has_changed_since_as_outdated()
+    public async Task List_suggestions_shows_a_build_suggestion_whose_field_the_build_has_changed_since_as_outdated()
     {
         var (id, _, _) = await SeedPublishedAsync();
         Json(await SuggestAsync(id, new { priceNok = 1 }));
@@ -703,8 +704,8 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
         }
 
         await using var client = await host.ClientAsync(host.ReadToken);
-        var item = Assert.Single(Json(await client.CallToolAsync("list_build_suggestions",
-            new Dictionary<string, object?> { ["buildId"] = id }, cancellationToken: Ct)).GetProperty("items").EnumerateArray());
+        var item = Assert.Single(Json(await client.CallToolAsync("list_suggestions",
+            new Dictionary<string, object?> { ["type"] = "build", ["id"] = id }, cancellationToken: Ct)).GetProperty("items").EnumerateArray());
 
         Assert.Equal(("outdated", "changed"), (item.GetProperty("status").GetString(), item.GetProperty("outdatedReason").GetString()));
     }
@@ -727,39 +728,43 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
     }
 
     [Fact]
-    public async Task List_build_suggestions_returns_newest_first_in_pages_with_a_read_token()
+    public async Task List_suggestions_returns_newest_first_in_pages_with_a_read_token()
     {
         var (id, _, _) = await SeedPublishedAsync();
         Json(await SuggestAsync(id, new { priceNok = 1 }, "Første"));
         Json(await SuggestAsync(id, new { priceNok = 2 }, "Andre"));
         await using (var db = host.NewDb())
         {
-            var first = await db.BuildSuggestions.Where(s => s.PcBuildId == id).OrderBy(s => s.Id).FirstAsync(Ct);
-            first.Status = BuildSuggestionStatus.Outdated;
-            first.OutdatedReason = BuildSuggestionOutdatedReason.Changed;
+            var first = await db.ContentSuggestions.Where(s => s.EntityId == id).OrderBy(s => s.Id).FirstAsync(Ct);
+            first.Status = ContentSuggestionStatus.Outdated;
+            first.OutdatedReason = ContentSuggestionOutdatedReason.Changed;
             await db.SaveChangesAsync(Ct);
         }
 
         await using var client = await host.ClientAsync(host.ReadToken);
-        var page = Json(await client.CallToolAsync("list_build_suggestions",
-            new Dictionary<string, object?> { ["buildId"] = id, ["limit"] = 1 }, cancellationToken: Ct));
+        var page = Json(await client.CallToolAsync("list_suggestions",
+            new Dictionary<string, object?> { ["type"] = "build", ["id"] = id, ["limit"] = 1 }, cancellationToken: Ct));
 
         Assert.Equal(2, page.GetProperty("total").GetInt32());
         var newest = Assert.Single(page.GetProperty("items").EnumerateArray());
-        Assert.Equal(("Andre", "pending", id, "Utkast-PC"),
+        Assert.Equal(("Andre", "pending", "build", id, "Utkast-PC"),
             (newest.GetProperty("reason").GetString(), newest.GetProperty("status").GetString(),
-                newest.GetProperty("buildId").GetInt32(), newest.GetProperty("title").GetString()));
+                newest.GetProperty("entityType").GetString(), newest.GetProperty("entityId").GetInt32(), newest.GetProperty("title").GetString()));
         Assert.False(string.IsNullOrEmpty(newest.GetProperty("createdAt").GetString()));
         Assert.Equal(JsonValueKind.Null, newest.GetProperty("outdatedReason").ValueKind);
 
-        var older = Assert.Single(Json(await client.CallToolAsync("list_build_suggestions",
-            new Dictionary<string, object?> { ["buildId"] = id, ["limit"] = 1, ["offset"] = 1 }, cancellationToken: Ct))
+        var older = Assert.Single(Json(await client.CallToolAsync("list_suggestions",
+            new Dictionary<string, object?> { ["type"] = "build", ["id"] = id, ["limit"] = 1, ["offset"] = 1 }, cancellationToken: Ct))
             .GetProperty("items").EnumerateArray());
         Assert.Equal(("Første", "outdated", "changed"),
             (older.GetProperty("reason").GetString(), older.GetProperty("status").GetString(), older.GetProperty("outdatedReason").GetString()));
 
         Assert.Equal(1, Json(await client.CallToolAsync("get_build", new Dictionary<string, object?> { ["id"] = id }, cancellationToken: Ct))
             .GetProperty("pendingSuggestions").GetInt32());
+        Assert.Empty(Json(await client.CallToolAsync("list_suggestions",
+            new Dictionary<string, object?> { ["type"] = "faq", ["id"] = id }, cancellationToken: Ct)).GetProperty("items").EnumerateArray());
+        Assert.Equal(SuggestionService.UnknownTypeMessage, Error(await client.CallToolAsync("list_suggestions",
+            new Dictionary<string, object?> { ["type"] = "page" }, cancellationToken: Ct)));
     }
 
     [Fact]

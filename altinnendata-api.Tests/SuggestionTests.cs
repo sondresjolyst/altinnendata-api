@@ -7,6 +7,7 @@ using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Shop;
+using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Models;
 using altinnendata_api.Models.Shop;
 using Xunit;
@@ -15,7 +16,7 @@ namespace altinnendata_api.Tests;
 
 /// <summary>The admin side of suggestions: list, count, compare, approve, reject and the daily prune.</summary>
 [Collection("postgres")]
-public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
+public class SuggestionTests(PostgresDatabase postgres) : TestBase
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly ChangeSource Admin = ChangeSource.Admin("admin-1");
@@ -36,8 +37,7 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         ImageIds = [.. imageIds]
     };
 
-    private BuildSuggestionService Service(ApplicationDbContext db) =>
-        new(db, CreateBuildService(db), TimeProvider.System);
+    private static SuggestionService Service(ApplicationDbContext db) => CreateSuggestionService(db);
 
     private static async Task<int> NewConditionAsync(ApplicationDbContext db, string name = "Brukt")
     {
@@ -73,14 +73,15 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
     /// <paramref name="legacy"/> suggestion has no base snapshot, like one made before it was stored.
     /// </summary>
     private static async Task<int> SuggestAsync(ApplicationDbContext db, BuildAdminDto build, CreateBuildDto proposed,
-        string status = BuildSuggestionStatus.Pending, DateTime? decidedAt = null, DateTime? baseUpdatedAt = null,
+        string status = ContentSuggestionStatus.Pending, DateTime? decidedAt = null, DateTime? baseUpdatedAt = null,
         bool legacy = false)
     {
         var snapshot = BuildSnapshot.FromInput(proposed);
         var current = await CurrentAsync(db, build.Id);
-        var suggestion = new BuildSuggestion
+        var suggestion = new ContentSuggestion
         {
-            PcBuildId = build.Id,
+            EntityType = ContentEntityTypes.Build,
+            EntityId = build.Id,
             BaseUpdatedAt = baseUpdatedAt ?? build.UpdatedAt,
             Snapshot = JsonSerializer.Serialize(snapshot, ContentVersionService.SnapshotOptions),
             BaseSnapshot = legacy ? null : JsonSerializer.Serialize(current, ContentVersionService.SnapshotOptions),
@@ -89,9 +90,9 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
             CreatedByUserId = "admin-1",
             Status = status,
             DecidedAt = decidedAt,
-            Images = snapshot.ImageIds.Distinct().Select(id => new BuildSuggestionImage { ContentImageId = id }).ToList()
+            Images = snapshot.ImageIds.Distinct().Select(id => new ContentSuggestionImage { ContentImageId = id }).ToList()
         };
-        db.BuildSuggestions.Add(suggestion);
+        db.ContentSuggestions.Add(suggestion);
         await db.SaveChangesAsync(Ct);
         db.ChangeTracker.Clear();
         return suggestion.Id;
@@ -120,9 +121,13 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
     private static BuildSnapshot WithCondition(BuildSnapshot s, int conditionId) =>
         s with { Components = s.Components.Select(c => c with { ComponentConditionId = conditionId }).ToList() };
 
-    private async Task<BuildSuggestionDto> PendingOrOutdatedAsync(ApplicationDbContext db, int id)
+    private static BuildAdminDto Proposed(SuggestionDetailDto detail) => Assert.IsType<BuildAdminDto>(detail.Proposed);
+
+    private static BuildAdminDto Current(SuggestionDetailDto detail) => Assert.IsType<BuildAdminDto>(detail.Current);
+
+    private async Task<SuggestionDto> PendingOrOutdatedAsync(ApplicationDbContext db, int id)
     {
-        var list = Assert.IsType<Ok<List<BuildSuggestionDto>>>(await BuildSuggestionEndpoints.List(Service(db), Ct)).Value!;
+        var list = Assert.IsType<Ok<List<SuggestionDto>>>(await SuggestionEndpoints.List(Service(db), Ct)).Value!;
         return Assert.Single(list, s => s.Id == id);
     }
 
@@ -142,10 +147,10 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         ImageIds = build.ImageIds.ToList()
     };
 
-    private async Task<BuildSuggestion> ReadSuggestionAsync(ApplicationDbContext db, int id)
+    private async Task<ContentSuggestion> ReadSuggestionAsync(ApplicationDbContext db, int id)
     {
         await using var read = postgres.NewContextOn(db);
-        return await read.BuildSuggestions.AsNoTracking().SingleAsync(s => s.Id == id, Ct);
+        return await read.ContentSuggestions.AsNoTracking().SingleAsync(s => s.Id == id, Ct);
     }
 
     private async Task<PcBuild> ReadBuildAsync(ApplicationDbContext db, int id)
@@ -189,14 +194,14 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var build = await NewBuildAsync(db);
         var id = await SuggestAsync(db, build, Cheaper(build));
 
-        var result = await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
 
         Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
         Assert.Equal(15000, (await ReadBuildAsync(db, build.Id)).PriceNok);
         var version = (await VersionsOf(db, build.Id)).Last();
         Assert.Equal((ContentSources.Admin, "approver-1", "Godkjent forslag fra Claude"), (version.Source, version.UserId, version.Summary));
         var suggestion = await ReadSuggestionAsync(db, id);
-        Assert.Equal(BuildSuggestionStatus.Approved, suggestion.Status);
+        Assert.Equal(ContentSuggestionStatus.Approved, suggestion.Status);
         Assert.Equal("approver-1", suggestion.DecidedByUserId);
         Assert.NotNull(suggestion.DecidedAt);
     }
@@ -212,15 +217,15 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.True(edited.Succeeded);
         var versionsBefore = (await VersionsOf(db, build.Id)).Count;
 
-        var result = await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
 
         Assert.Equal(StatusCodes.Status409Conflict, StatusOf(result));
         Assert.Equal("suggestionOutdated", Code(result));
         Assert.Equal(17000, (await ReadBuildAsync(db, build.Id)).PriceNok);
         Assert.Equal(versionsBefore, (await VersionsOf(db, build.Id)).Count);
         var suggestion = await ReadSuggestionAsync(db, id);
-        Assert.Equal(BuildSuggestionStatus.Outdated, suggestion.Status);
-        Assert.Equal(BuildSuggestionOutdatedReason.Changed, suggestion.OutdatedReason);
+        Assert.Equal(ContentSuggestionStatus.Outdated, suggestion.Status);
+        Assert.Equal(ContentSuggestionOutdatedReason.Changed, suggestion.OutdatedReason);
         Assert.NotNull(suggestion.DecidedAt);
     }
 
@@ -235,15 +240,15 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await db.SaveChangesAsync(Ct);
         Assert.True(await BuildHold.TryHoldAsync(db, build.Id, order.Id, 1, Ct));
 
-        var result = await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
 
         Assert.Equal("suggestionOutdated", Code(result));
         var after = await ReadBuildAsync(db, build.Id);
         Assert.Equal(order.Id, after.HeldByOrderId);
         Assert.Equal(18990, after.PriceNok);
         var suggestion = await ReadSuggestionAsync(db, id);
-        Assert.Equal(BuildSuggestionStatus.Outdated, suggestion.Status);
-        Assert.Equal(BuildSuggestionOutdatedReason.Held, suggestion.OutdatedReason);
+        Assert.Equal(ContentSuggestionStatus.Outdated, suggestion.Status);
+        Assert.Equal(ContentSuggestionOutdatedReason.Held, suggestion.OutdatedReason);
     }
 
     [Fact]
@@ -265,11 +270,11 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
             }))
             .Options);
 
-        var result = await BuildSuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
+        var result = await SuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
 
         Assert.Equal("suggestionOutdated", Code(result));
         Assert.Equal(order.Id, (await ReadBuildAsync(db, build.Id)).HeldByOrderId);
-        Assert.Equal(BuildSuggestionOutdatedReason.Held, (await ReadSuggestionAsync(db, id)).OutdatedReason);
+        Assert.Equal(ContentSuggestionOutdatedReason.Held, (await ReadSuggestionAsync(db, id)).OutdatedReason);
     }
 
     /// <summary>Runs <paramref name="change"/> once, right after the first query whose text contains <paramref name="text"/>.</summary>
@@ -295,10 +300,10 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         proposed.Components = [new BuildComponentInput { Name = "Ryzen 9", SortOrder = 0 }];
         var id = await SuggestAsync(db, build, proposed);
 
-        var result = await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
 
         Assert.Equal(StatusCodes.Status400BadRequest, StatusOf(result));
-        Assert.Equal(BuildSuggestionStatus.Pending, (await ReadSuggestionAsync(db, id)).Status);
+        Assert.Equal(ContentSuggestionStatus.Pending, (await ReadSuggestionAsync(db, id)).Status);
         Assert.Equal(18990, (await ReadBuildAsync(db, build.Id)).PriceNok);
     }
 
@@ -310,11 +315,11 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var id = await SuggestAsync(db, build, Cheaper(build));
         var versionsBefore = (await VersionsOf(db, build.Id)).Count;
 
-        var result = await BuildSuggestionEndpoints.Reject(id, Service(db), Approver, Ct);
+        var result = await SuggestionEndpoints.Reject(id, Service(db), Approver, Ct);
 
         Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
         var suggestion = await ReadSuggestionAsync(db, id);
-        Assert.Equal(BuildSuggestionStatus.Rejected, suggestion.Status);
+        Assert.Equal(ContentSuggestionStatus.Rejected, suggestion.Status);
         Assert.Equal("approver-1", suggestion.DecidedByUserId);
         Assert.NotNull(suggestion.DecidedAt);
         Assert.Equal(18990, (await ReadBuildAsync(db, build.Id)).PriceNok);
@@ -327,14 +332,14 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var build = await NewBuildAsync(db);
         var id = await SuggestAsync(db, build, Cheaper(build));
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
 
-        var again = await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
-        var reject = await BuildSuggestionEndpoints.Reject(id, Service(db), Approver, Ct);
+        var again = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+        var reject = await SuggestionEndpoints.Reject(id, Service(db), Approver, Ct);
 
         Assert.Equal((StatusCodes.Status409Conflict, "suggestionDecided"), (StatusOf(again), Code(again)));
         Assert.Equal((StatusCodes.Status409Conflict, "suggestionDecided"), (StatusOf(reject), Code(reject)));
-        Assert.Equal(BuildSuggestionStatus.Approved, (await ReadSuggestionAsync(db, id)).Status);
+        Assert.Equal(ContentSuggestionStatus.Approved, (await ReadSuggestionAsync(db, id)).Status);
     }
 
     [Fact]
@@ -348,13 +353,13 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await using var second = postgres.NewContextOn(db);
 
         var results = await Task.WhenAll(
-            BuildSuggestionEndpoints.Approve(id, Service(first), Approver, Ct),
-            BuildSuggestionEndpoints.Approve(id, Service(second), Approver, Ct));
+            SuggestionEndpoints.Approve(id, Service(first), Approver, Ct),
+            SuggestionEndpoints.Approve(id, Service(second), Approver, Ct));
 
         Assert.Single(results, r => StatusOf(r) == StatusCodes.Status200OK);
         Assert.Single(results, r => StatusOf(r) == StatusCodes.Status409Conflict && Code(r) == "suggestionDecided");
         Assert.Equal(versionsBefore + 1, (await VersionsOf(db, build.Id)).Count);
-        Assert.Equal(BuildSuggestionStatus.Approved, (await ReadSuggestionAsync(db, id)).Status);
+        Assert.Equal(ContentSuggestionStatus.Approved, (await ReadSuggestionAsync(db, id)).Status);
     }
 
     [Fact]
@@ -367,13 +372,13 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await using var second = postgres.NewContextOn(db);
 
         var results = await Task.WhenAll(
-            BuildSuggestionEndpoints.Approve(id, Service(first), Approver, Ct),
-            BuildSuggestionEndpoints.Reject(id, Service(second), Approver, Ct));
+            SuggestionEndpoints.Approve(id, Service(first), Approver, Ct),
+            SuggestionEndpoints.Reject(id, Service(second), Approver, Ct));
 
         Assert.Single(results, r => StatusOf(r) == StatusCodes.Status200OK);
         Assert.Single(results, r => Code(r) == "suggestionDecided");
         var status = (await ReadSuggestionAsync(db, id)).Status;
-        Assert.Equal(status == BuildSuggestionStatus.Approved ? 15000 : 18990, (await ReadBuildAsync(db, build.Id)).PriceNok);
+        Assert.Equal(status == ContentSuggestionStatus.Approved ? 15000 : 18990, (await ReadBuildAsync(db, build.Id)).PriceNok);
     }
 
     [Fact]
@@ -384,15 +389,15 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var firstId = await SuggestAsync(db, build, Cheaper(build, 15000));
         var secondId = await SuggestAsync(db, build, Cheaper(build, 14000));
 
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(firstId, Service(db), Approver, Ct)));
-        var list = Assert.IsType<Ok<List<BuildSuggestionDto>>>(await BuildSuggestionEndpoints.List(Service(db), Ct)).Value!;
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(firstId, Service(db), Approver, Ct)));
+        var list = Assert.IsType<Ok<List<SuggestionDto>>>(await SuggestionEndpoints.List(Service(db), Ct)).Value!;
 
         var second = Assert.Single(list, s => s.Id == secondId);
-        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Changed), (second.Status, second.OutdatedReason));
+        Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Changed), (second.Status, second.OutdatedReason));
         Assert.NotNull(second.DecidedAt);
         Assert.Null((await ReadSuggestionAsync(db, secondId)).DecidedByUserId);
-        Assert.Equal(BuildSuggestionStatus.Approved, Assert.Single(list, s => s.Id == firstId).Status);
-        Assert.Equal("suggestionDecided", Code(await BuildSuggestionEndpoints.Approve(secondId, Service(db), Approver, Ct)));
+        Assert.Equal(ContentSuggestionStatus.Approved, Assert.Single(list, s => s.Id == firstId).Status);
+        Assert.Equal("suggestionDecided", Code(await SuggestionEndpoints.Approve(secondId, Service(db), Approver, Ct)));
         Assert.Equal(15000, (await ReadBuildAsync(db, build.Id)).PriceNok);
     }
 
@@ -407,11 +412,11 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await db.SaveChangesAsync(Ct);
         Assert.True(await BuildHold.TryHoldAsync(db, build.Id, order.Id, 1, Ct));
 
-        var detail = Assert.IsType<Ok<BuildSuggestionDetailDto>>(await BuildSuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
-        var pending = Assert.IsType<Ok<List<BuildSuggestionDto>>>(
-            await BuildSuggestionEndpoints.List(Service(db), Ct, BuildSuggestionStatus.Pending)).Value!;
+        var detail = Assert.IsType<Ok<SuggestionDetailDto>>(await SuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
+        var pending = Assert.IsType<Ok<List<SuggestionDto>>>(
+            await SuggestionEndpoints.List(Service(db), Ct, ContentSuggestionStatus.Pending)).Value!;
 
-        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Held),
+        Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Held),
             (detail.Suggestion.Status, detail.Suggestion.OutdatedReason));
         Assert.DoesNotContain(pending, s => s.Id == id);
         Assert.Equal(order.Id, (await ReadBuildAsync(db, build.Id)).HeldByOrderId);
@@ -426,18 +431,18 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var price = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
         var condition = await SuggestAsync(db, build, s => WithCondition(s, newCondition));
 
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(price, Service(db), Approver, Ct)));
-        Assert.Equal(BuildSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, condition)).Status);
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(price, Service(db), Approver, Ct)));
+        Assert.Equal(ContentSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, condition)).Status);
 
-        var detail = Assert.IsType<Ok<BuildSuggestionDetailDto>>(await BuildSuggestionEndpoints.Get(condition, Service(db), Ct)).Value!;
-        Assert.Equal((15000, 15000), (detail.Current.PriceNok, detail.Proposed.PriceNok));
-        Assert.Equal("Ny", Assert.Single(detail.Proposed.Components).Condition?.Name);
+        var detail = Assert.IsType<Ok<SuggestionDetailDto>>(await SuggestionEndpoints.Get(condition, Service(db), Ct)).Value!;
+        Assert.Equal((15000, 15000), (Current(detail).PriceNok, Proposed(detail).PriceNok));
+        Assert.Equal("Ny", Assert.Single(Proposed(detail).Components).Condition?.Name);
 
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(condition, Service(db), Approver, Ct)));
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(condition, Service(db), Approver, Ct)));
         var after = await CurrentAsync(db, build.Id);
         Assert.Equal(15000, after.PriceNok);
         Assert.Equal(newCondition, Assert.Single(after.Components).ComponentConditionId);
-        Assert.Equal(BuildSuggestionStatus.Approved, (await ReadSuggestionAsync(db, condition)).Status);
+        Assert.Equal(ContentSuggestionStatus.Approved, (await ReadSuggestionAsync(db, condition)).Status);
     }
 
     [Fact]
@@ -448,12 +453,12 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var id = await SuggestAsync(db, build, s => s with { PriceNok = 15000 });
         await EditAsync(db, build.Id, s => s with { FinnUrl = "https://www.finn.no/1", Translations = [s.Translations[0] with { Summary = "Raskere" }] });
 
-        Assert.Equal(BuildSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, id)).Status);
-        var detail = Assert.IsType<Ok<BuildSuggestionDetailDto>>(await BuildSuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
-        Assert.Equal(("https://www.finn.no/1", 15000), (detail.Proposed.FinnUrl, detail.Proposed.PriceNok));
-        Assert.Equal("Raskere", detail.Proposed.Translations.Single().Summary);
+        Assert.Equal(ContentSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, id)).Status);
+        var detail = Assert.IsType<Ok<SuggestionDetailDto>>(await SuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
+        Assert.Equal(("https://www.finn.no/1", 15000), (Proposed(detail).FinnUrl, Proposed(detail).PriceNok));
+        Assert.Equal("Raskere", Proposed(detail).Translations.Single().Summary);
 
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
         var after = await CurrentAsync(db, build.Id);
         Assert.Equal((15000, "https://www.finn.no/1", "Raskere"), (after.PriceNok, after.FinnUrl, after.Translations.Single().Summary));
     }
@@ -468,7 +473,7 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
 
         var listed = await PendingOrOutdatedAsync(db, id);
 
-        Assert.Equal((BuildSuggestionStatus.Outdated, BuildSuggestionOutdatedReason.Changed), (listed.Status, listed.OutdatedReason));
+        Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Changed), (listed.Status, listed.OutdatedReason));
         Assert.Equal(17000, (await ReadBuildAsync(db, build.Id)).PriceNok);
     }
 
@@ -481,8 +486,8 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var id = await SuggestAsync(db, build, s => s with { Translations = [s.Translations[0] with { Summary = "Veldig rask" }, s.Translations[1]] });
         await EditAsync(db, build.Id, s => s with { Translations = [s.Translations[0], s.Translations[1] with { Summary = "Very fast" }] });
 
-        Assert.Equal(BuildSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, id)).Status);
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        Assert.Equal(ContentSuggestionStatus.Pending, (await PendingOrOutdatedAsync(db, id)).Status);
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
         var after = await CurrentAsync(db, build.Id);
         Assert.Equal(["Veldig rask", "Very fast"], after.Translations.Select(t => t.Summary));
     }
@@ -495,10 +500,10 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var same = await SuggestAsync(db, build, s => s);
         var versionsBefore = (await VersionsOf(db, build.Id)).Count;
 
-        var result = await BuildSuggestionEndpoints.Approve(same, Service(db), Approver, Ct);
+        var result = await SuggestionEndpoints.Approve(same, Service(db), Approver, Ct);
 
         Assert.Equal("suggestionOutdated", Code(result));
-        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, same)).OutdatedReason);
+        Assert.Equal(ContentSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, same)).OutdatedReason);
         Assert.Equal(versionsBefore, (await VersionsOf(db, build.Id)).Count);
         Assert.Equal(build.UpdatedAt, (await ReadBuildAsync(db, build.Id)).UpdatedAt, TimeSpan.FromMilliseconds(1));
     }
@@ -512,8 +517,8 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await EditAsync(db, build.Id, s => s with { PriceNok = 15000 });
         var versionsBefore = (await VersionsOf(db, build.Id)).Count;
 
-        Assert.Equal("suggestionOutdated", Code(await BuildSuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
-        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, id)).OutdatedReason);
+        Assert.Equal("suggestionOutdated", Code(await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        Assert.Equal(ContentSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, id)).OutdatedReason);
         Assert.Equal(versionsBefore, (await VersionsOf(db, build.Id)).Count);
     }
 
@@ -542,10 +547,10 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
             }))
             .Options);
 
-        var result = await BuildSuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
+        var result = await SuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
 
         Assert.Equal((StatusCodes.Status409Conflict, "suggestionBusy"), (StatusOf(result), Code(result)));
-        Assert.Equal(BuildSuggestionStatus.Pending, (await ReadSuggestionAsync(db, id)).Status);
+        Assert.Equal(ContentSuggestionStatus.Pending, (await ReadSuggestionAsync(db, id)).Status);
         Assert.Equal(18990, (await ReadBuildAsync(db, build.Id)).PriceNok);
         Assert.DoesNotContain(await VersionsOf(db, build.Id), v => v.Summary.StartsWith("Godkjent forslag", StringComparison.Ordinal));
     }
@@ -570,12 +575,12 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var stale = await SuggestAsync(db, build, Cheaper(build), legacy: true);
         await EditAsync(db, build.Id, s => s with { FinnUrl = "https://www.finn.no/1" });
 
-        Assert.Equal("suggestionOutdated", Code(await BuildSuggestionEndpoints.Approve(stale, Service(db), Approver, Ct)));
-        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, stale)).OutdatedReason);
+        Assert.Equal("suggestionOutdated", Code(await SuggestionEndpoints.Approve(stale, Service(db), Approver, Ct)));
+        Assert.Equal(ContentSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, stale)).OutdatedReason);
 
         var current = await ReadBuildAsync(db, build.Id);
         var fresh = await SuggestAsync(db, build, Cheaper(build), baseUpdatedAt: current.UpdatedAt, legacy: true);
-        Assert.Equal(StatusCodes.Status200OK, StatusOf(await BuildSuggestionEndpoints.Approve(fresh, Service(db), Approver, Ct)));
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(fresh, Service(db), Approver, Ct)));
         // The whole snapshot is saved, so the FINN link the admin added is gone again.
         var after = await ReadBuildAsync(db, build.Id);
         Assert.Equal((15000, null), (after.PriceNok, after.FinnUrl));
@@ -589,11 +594,11 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var fresh = await SuggestAsync(db, build, Cheaper(build), legacy: true);
         var stale = await SuggestAsync(db, build, Cheaper(build), baseUpdatedAt: build.UpdatedAt.AddSeconds(-5), legacy: true);
 
-        var result = Assert.IsType<Ok<BuildSuggestionCountDto>>(await BuildSuggestionEndpoints.Count(Service(db), Ct));
+        var result = Assert.IsType<Ok<SuggestionCountDto>>(await SuggestionEndpoints.Count(Service(db), Ct));
 
         Assert.Equal(1, result.Value!.Pending);
-        Assert.Equal(BuildSuggestionStatus.Pending, (await ReadSuggestionAsync(db, fresh)).Status);
-        Assert.Equal(BuildSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, stale)).OutdatedReason);
+        Assert.Equal(ContentSuggestionStatus.Pending, (await ReadSuggestionAsync(db, fresh)).Status);
+        Assert.Equal(ContentSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, stale)).OutdatedReason);
     }
 
     [Fact]
@@ -601,9 +606,9 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
 
-        Assert.IsType<NotFound>(await BuildSuggestionEndpoints.Approve(999, Service(db), Approver, Ct));
-        Assert.IsType<NotFound>(await BuildSuggestionEndpoints.Reject(999, Service(db), Approver, Ct));
-        Assert.IsType<NotFound>(await BuildSuggestionEndpoints.Get(999, Service(db), Ct));
+        Assert.IsType<NotFound>(await SuggestionEndpoints.Approve(999, Service(db), Approver, Ct));
+        Assert.IsType<NotFound>(await SuggestionEndpoints.Reject(999, Service(db), Approver, Ct));
+        Assert.IsType<NotFound>(await SuggestionEndpoints.Get(999, Service(db), Ct));
     }
 
     [Fact]
@@ -613,10 +618,10 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         var build = await NewBuildAsync(db);
         await SuggestAsync(db, build, Cheaper(build));
         await SuggestAsync(db, build, Cheaper(build));
-        await SuggestAsync(db, build, Cheaper(build), BuildSuggestionStatus.Rejected, DateTime.UtcNow);
-        await SuggestAsync(db, build, Cheaper(build), BuildSuggestionStatus.Outdated, DateTime.UtcNow);
+        await SuggestAsync(db, build, Cheaper(build), ContentSuggestionStatus.Rejected, DateTime.UtcNow);
+        await SuggestAsync(db, build, Cheaper(build), ContentSuggestionStatus.Outdated, DateTime.UtcNow);
 
-        var result = Assert.IsType<Ok<BuildSuggestionCountDto>>(await BuildSuggestionEndpoints.Count(Service(db), Ct));
+        var result = Assert.IsType<Ok<SuggestionCountDto>>(await SuggestionEndpoints.Count(Service(db), Ct));
 
         Assert.Equal(2, result.Value!.Pending);
     }
@@ -627,17 +632,103 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var build = await NewBuildAsync(db);
         var pending = await SuggestAsync(db, build, Cheaper(build));
-        await SuggestAsync(db, build, Cheaper(build), BuildSuggestionStatus.Rejected, DateTime.UtcNow);
+        await SuggestAsync(db, build, Cheaper(build), ContentSuggestionStatus.Rejected, DateTime.UtcNow);
 
-        var all = Assert.IsType<Ok<List<BuildSuggestionDto>>>(await BuildSuggestionEndpoints.List(Service(db), Ct)).Value!;
-        var onlyPending = Assert.IsType<Ok<List<BuildSuggestionDto>>>(
-            await BuildSuggestionEndpoints.List(Service(db), Ct, BuildSuggestionStatus.Pending)).Value!;
+        var all = Assert.IsType<Ok<List<SuggestionDto>>>(await SuggestionEndpoints.List(Service(db), Ct)).Value!;
+        var onlyPending = Assert.IsType<Ok<List<SuggestionDto>>>(
+            await SuggestionEndpoints.List(Service(db), Ct, ContentSuggestionStatus.Pending)).Value!;
 
         Assert.Equal(2, all.Count);
         var item = Assert.Single(onlyPending);
-        Assert.Equal((pending, build.Id, "Gaming-PC", build.Slug, "Claude", "Prisen er for høy", BuildSuggestionStatus.Pending),
-            (item.Id, item.BuildId, item.BuildTitle, item.BuildSlug, item.ClientName, item.Reason, item.Status));
-        Assert.Equal(StatusCodes.Status400BadRequest, StatusOf(await BuildSuggestionEndpoints.List(Service(db), Ct, "unknown")));
+        Assert.Equal((pending, build.Id, "Gaming-PC", build.Slug, "Claude", "Prisen er for høy", ContentSuggestionStatus.Pending),
+            (item.Id, item.EntityId, item.Title, item.SlugOrAnchor, item.ClientName, item.Reason, item.Status));
+        Assert.Equal(ContentEntityTypes.Build, item.EntityType);
+        Assert.Equal(StatusCodes.Status400BadRequest, StatusOf(await SuggestionEndpoints.List(Service(db), Ct, "unknown")));
+    }
+
+    [Fact]
+    public async Task List_filters_by_type()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var buildSuggestion = await SuggestAsync(db, build, Cheaper(build));
+        // A suggestion for another kind of item with the same id is never taken for the build's.
+        db.ContentSuggestions.Add(new ContentSuggestion
+        {
+            EntityType = ContentEntityTypes.Article, EntityId = build.Id, Snapshot = "{}", Reason = "Bedre tittel", ClientName = "Claude",
+            Status = ContentSuggestionStatus.Rejected, DecidedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(Ct);
+        db.ChangeTracker.Clear();
+
+        var builds = Assert.IsType<Ok<List<SuggestionDto>>>(await SuggestionEndpoints.List(Service(db), Ct, type: "build")).Value!;
+        var faq = Assert.IsType<Ok<List<SuggestionDto>>>(await SuggestionEndpoints.List(Service(db), Ct, type: "faq")).Value!;
+        var all = Assert.IsType<Ok<List<SuggestionDto>>>(await SuggestionEndpoints.List(Service(db), Ct)).Value!;
+
+        Assert.Equal(buildSuggestion, Assert.Single(builds).Id);
+        Assert.Empty(faq);
+        Assert.Equal(2, all.Count);
+        Assert.Equal(StatusCodes.Status400BadRequest, StatusOf(await SuggestionEndpoints.List(Service(db), Ct, type: "page")));
+    }
+
+    [Fact]
+    public async Task A_build_suggestion_stored_before_the_shared_table_survives_the_migration_and_still_approves()
+    {
+        await using var db = await postgres.NewContextAsync("20261220221512_AddBuildSuggestionBaseSnapshot");
+        var image = await NewImageAsync(db);
+        var build = await NewBuildAsync(db);
+        var baseline = await CurrentAsync(db, build.Id);
+        var proposed = baseline with { PriceNok = 15000, ImageIds = [image] };
+        var proposedJson = JsonSerializer.Serialize(proposed, ContentVersionService.SnapshotOptions);
+        var baselineJson = JsonSerializer.Serialize(baseline, ContentVersionService.SnapshotOptions);
+        // The row as the old table held it, written in SQL since the model no longer has that shape.
+        var id = (await db.Database.SqlQuery<int>($"""
+            INSERT INTO "BuildSuggestions" ("PcBuildId", "BaseUpdatedAt", "Snapshot", "BaseSnapshot", "Reason", "Status", "ClientName", "CreatedAt")
+            VALUES ({build.Id}, {build.UpdatedAt}, {proposedJson}::jsonb, {baselineJson}::jsonb, 'Prisen er for høy', 'pending', 'Claude', now())
+            RETURNING "Id" AS "Value"
+            """).ToListAsync(Ct)).Single();
+        await db.Database.ExecuteSqlAsync(
+            $"""INSERT INTO "BuildSuggestionImages" ("BuildSuggestionId", "ContentImageId") VALUES ({id}, {image})""", Ct);
+
+        await db.Database.MigrateAsync(Ct);
+        db.ChangeTracker.Clear();
+
+        var migrated = await ReadSuggestionAsync(db, id);
+        Assert.Equal((ContentEntityTypes.Build, build.Id, ContentSuggestionStatus.Pending), (migrated.EntityType, migrated.EntityId, migrated.Status));
+        await using (var read = postgres.NewContextOn(db))
+            Assert.Equal([image], await read.ContentSuggestionImages.Where(i => i.ContentSuggestionId == id).Select(i => i.ContentImageId).ToListAsync(Ct));
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct)));
+        Assert.Equal(15000, (await ReadBuildAsync(db, build.Id)).PriceNok);
+        Assert.Equal(ContentSuggestionStatus.Approved, (await ReadSuggestionAsync(db, id)).Status);
+    }
+
+    [Fact]
+    public async Task Deleting_a_build_deletes_its_suggestions_and_their_unused_images()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var build = await NewBuildAsync(db);
+        var other = await NewBuildAsync(db);
+        var suggestedImage = await NewImageAsync(db);
+        var proposed = Cheaper(build);
+        proposed.ImageIds = [suggestedImage];
+        await SuggestAsync(db, build, proposed);
+        await SuggestAsync(db, build, Cheaper(build), ContentSuggestionStatus.Rejected, DateTime.UtcNow);
+        var kept = await SuggestAsync(db, other, Cheaper(other));
+        // A suggestion for another kind of item with the same id stays.
+        db.ContentSuggestions.Add(new ContentSuggestion
+        {
+            EntityType = ContentEntityTypes.Faq, EntityId = build.Id, Snapshot = "{}", Reason = "Bedre svar", ClientName = "Claude"
+        });
+        await db.SaveChangesAsync(Ct);
+        db.ChangeTracker.Clear();
+
+        Assert.True((await CreateBuildService(db).DeleteAsync(build.Id, Admin, Ct)).Succeeded);
+
+        await using var read = postgres.NewContextOn(db);
+        Assert.False(await read.ContentSuggestions.AnyAsync(s => s.EntityType == ContentEntityTypes.Build && s.EntityId == build.Id, Ct));
+        Assert.True(await read.ContentSuggestions.AnyAsync(s => s.Id == kept, Ct));
+        Assert.True(await read.ContentSuggestions.AnyAsync(s => s.EntityType == ContentEntityTypes.Faq && s.EntityId == build.Id, Ct));
+        Assert.False(await read.ContentImages.AnyAsync(i => i.Id == suggestedImage, Ct));
     }
 
     [Fact]
@@ -654,18 +745,18 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
         proposed.Components = [new BuildComponentInput { Name = "Ryzen 9", ComponentConditionId = newCondition, SortOrder = 0 }];
         var id = await SuggestAsync(db, build, proposed);
 
-        var detail = Assert.IsType<Ok<BuildSuggestionDetailDto>>(await BuildSuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
+        var detail = Assert.IsType<Ok<SuggestionDetailDto>>(await SuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
 
         Assert.Equal(id, detail.Suggestion.Id);
-        Assert.Equal(18990, detail.Current.PriceNok);
-        Assert.Equal(15000, detail.Proposed.PriceNok);
-        Assert.Equal((build.Id, build.Slug, build.UpdatedAt), (detail.Proposed.Id, detail.Proposed.Slug, detail.Proposed.UpdatedAt));
-        Assert.Equal("Gaming", detail.Proposed.BuildClass?.Name);
-        var part = Assert.Single(detail.Proposed.Components);
+        Assert.Equal(18990, Current(detail).PriceNok);
+        Assert.Equal(15000, Proposed(detail).PriceNok);
+        Assert.Equal((build.Id, build.Slug, build.UpdatedAt), (Proposed(detail).Id, Proposed(detail).Slug, Proposed(detail).UpdatedAt));
+        Assert.Equal("Gaming", Proposed(detail).BuildClass?.Name);
+        var part = Assert.Single(Proposed(detail).Components);
         Assert.Equal(("Ryzen 9", "Ny"), (part.Name, part.Condition?.Name));
-        Assert.Equal("Ny", Assert.Single(detail.Proposed.Conditions).Name);
-        Assert.True(detail.Proposed.AllPartsHaveCondition);
-        Assert.Equal("Gaming-PC", detail.Proposed.Translations.Single().Title);
+        Assert.Equal("Ny", Assert.Single(Proposed(detail).Conditions).Name);
+        Assert.True(Proposed(detail).AllPartsHaveCondition);
+        Assert.Equal("Gaming-PC", Proposed(detail).Translations.Single().Title);
     }
 
     [Fact]
@@ -681,22 +772,22 @@ public class BuildSuggestionTests(PostgresDatabase postgres) : TestBase
 
         var old = Cheaper(build);
         old.ImageIds = [shared, oldImage];
-        var oldId = await SuggestAsync(db, build, old, BuildSuggestionStatus.Rejected, now.AddDays(-31));
+        var oldId = await SuggestAsync(db, build, old, ContentSuggestionStatus.Rejected, now.AddDays(-31));
         var young = Cheaper(build);
         young.ImageIds = [youngImage];
-        var youngId = await SuggestAsync(db, build, young, BuildSuggestionStatus.Approved, now.AddDays(-29));
+        var youngId = await SuggestAsync(db, build, young, ContentSuggestionStatus.Approved, now.AddDays(-29));
         var pending = Cheaper(build);
         pending.ImageIds = [pendingImage];
         var pendingId = await SuggestAsync(db, build, pending, baseUpdatedAt: build.UpdatedAt);
-        await db.BuildSuggestions.Where(s => s.Id == pendingId)
+        await db.ContentSuggestions.Where(s => s.Id == pendingId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedAt, now.AddDays(-400)), Ct);
 
-        var deleted = await BuildSuggestionPrune.PruneAsync(db, CreateImageService(db), now, Ct);
+        var deleted = await SuggestionPrune.PruneAsync(db, CreateImageService(db), now, Ct);
 
         Assert.Equal(1, deleted);
         await using var read = postgres.NewContextOn(db);
-        Assert.Equal([youngId, pendingId], await read.BuildSuggestions.OrderBy(s => s.Id).Select(s => s.Id).ToListAsync(Ct));
-        Assert.False(await read.BuildSuggestions.AnyAsync(s => s.Id == oldId, Ct));
+        Assert.Equal([youngId, pendingId], await read.ContentSuggestions.OrderBy(s => s.Id).Select(s => s.Id).ToListAsync(Ct));
+        Assert.False(await read.ContentSuggestions.AnyAsync(s => s.Id == oldId, Ct));
         Assert.False(await read.ContentImages.AnyAsync(i => i.Id == oldImage, Ct));
         Assert.True(await read.ContentImages.AnyAsync(i => i.Id == shared, Ct));
         Assert.True(await read.ContentImages.AnyAsync(i => i.Id == youngImage, Ct));

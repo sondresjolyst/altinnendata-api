@@ -183,17 +183,14 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var held = await NewImageAsync(db);
         var loose = await NewImageAsync(db);
-        db.PcBuilds.Add(new PcBuild
+        var build = new PcBuild { Slug = $"forslag-{Guid.NewGuid():N}" };
+        db.PcBuilds.Add(build);
+        await db.SaveChangesAsync(Ct);
+        db.ContentSuggestions.Add(new ContentSuggestion
         {
-            Slug = $"forslag-{Guid.NewGuid():N}",
-            Suggestions =
-            [
-                new BuildSuggestion
-                {
-                    Snapshot = "{}", Reason = "Nytt bilde", ClientName = "Claude",
-                    Images = [new BuildSuggestionImage { ContentImageId = held }]
-                }
-            ]
+            EntityType = ContentEntityTypes.Build, EntityId = build.Id,
+            Snapshot = "{}", Reason = "Nytt bilde", ClientName = "Claude",
+            Images = [new ContentSuggestionImage { ContentImageId = held }]
         });
         await db.SaveChangesAsync(Ct);
 

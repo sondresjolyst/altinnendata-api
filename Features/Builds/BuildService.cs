@@ -5,6 +5,7 @@ using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.Components;
 using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Helpers;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
@@ -176,9 +177,8 @@ namespace altinnendata_api.Features.Builds
                 if (build == null) return ServiceResult<bool>.Missing();
 
                 imageIds = build.Images.Select(i => i.ContentImageId).ToList();
-                // The suggestions go with the build through the cascade, so their images are checked too.
-                imageIds.AddRange(await db.BuildSuggestionImages
-                    .Where(i => i.BuildSuggestion!.PcBuildId == id).Select(i => i.ContentImageId).ToListAsync(ct));
+                // The suggestions go with the build, so their images are checked too.
+                imageIds.AddRange(await SuggestionService.DeleteForAsync(db, ContentEntityTypes.Build, id, ct));
                 db.PcBuilds.Remove(build);
                 try
                 {

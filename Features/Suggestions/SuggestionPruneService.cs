@@ -2,13 +2,13 @@ using Microsoft.EntityFrameworkCore;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Models;
 
-namespace altinnendata_api.Features.Builds
+namespace altinnendata_api.Features.Suggestions
 {
     /// <summary>
-    /// Deletes approved, rejected and outdated suggestions <see cref="KeepFor"/> after they were decided, then the
-    /// images they held that nothing else uses. A pending suggestion is kept however old it is.
+    /// Deletes approved, rejected and outdated suggestions of every kind <see cref="KeepFor"/> after they were decided,
+    /// then the images they held that nothing else uses. A pending suggestion is kept however old it is.
     /// </summary>
-    public static class BuildSuggestionPrune
+    public static class SuggestionPrune
     {
         public static readonly TimeSpan KeepFor = TimeSpan.FromDays(30);
 
@@ -19,16 +19,16 @@ namespace altinnendata_api.Features.Builds
         public static async Task<int> PruneAsync(ApplicationDbContext db, IContentImageService images, DateTime now, CancellationToken ct)
         {
             var cutoff = now - KeepFor;
-            var expired = await db.BuildSuggestions
+            var expired = await db.ContentSuggestions
                 .Include(s => s.Images)
-                .Where(s => s.Status != BuildSuggestionStatus.Pending && s.DecidedAt != null && s.DecidedAt < cutoff)
+                .Where(s => s.Status != ContentSuggestionStatus.Pending && s.DecidedAt != null && s.DecidedAt < cutoff)
                 .OrderBy(s => s.Id)
                 .Take(BatchSize)
                 .ToListAsync(ct);
             if (expired.Count == 0) return 0;
 
             var imageIds = expired.SelectMany(s => s.Images).Select(i => i.ContentImageId).Distinct(StringComparer.Ordinal).ToList();
-            db.BuildSuggestions.RemoveRange(expired);
+            db.ContentSuggestions.RemoveRange(expired);
             await db.SaveChangesAsync(ct);
 
             if (imageIds.Count > 0) await images.DeleteOrphansAsync(imageIds, ct);
@@ -36,11 +36,11 @@ namespace altinnendata_api.Features.Builds
         }
     }
 
-    /// <summary>Runs <see cref="BuildSuggestionPrune"/> at start and then once a day.</summary>
-    public sealed class BuildSuggestionPruneService(
+    /// <summary>Runs <see cref="SuggestionPrune"/> at start and then once a day.</summary>
+    public sealed class SuggestionPruneService(
         IServiceScopeFactory scopes,
         TimeProvider time,
-        ILogger<BuildSuggestionPruneService> log) : BackgroundService
+        ILogger<SuggestionPruneService> log) : BackgroundService
     {
         public static readonly TimeSpan Interval = TimeSpan.FromDays(1);
 
@@ -62,13 +62,13 @@ namespace altinnendata_api.Features.Builds
                 using var scope = scopes.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 var images = scope.ServiceProvider.GetRequiredService<IContentImageService>();
-                var deleted = await BuildSuggestionPrune.PruneAsync(db, images, time.GetUtcNow().UtcDateTime, ct);
+                var deleted = await SuggestionPrune.PruneAsync(db, images, time.GetUtcNow().UtcDateTime, ct);
                 if (deleted > 0)
-                    log.LogInformation("Deleted {Count} decided build suggestions older than {Days} days", deleted, BuildSuggestionPrune.KeepFor.TotalDays);
+                    log.LogInformation("Deleted {Count} decided suggestions older than {Days} days", deleted, SuggestionPrune.KeepFor.TotalDays);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                log.LogError(ex, "Deleting old build suggestions failed, it is tried again tomorrow");
+                log.LogError(ex, "Deleting old suggestions failed, it is tried again tomorrow");
             }
         }
     }
