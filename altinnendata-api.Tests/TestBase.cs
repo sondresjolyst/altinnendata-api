@@ -54,7 +54,12 @@ public abstract class TestBase
 
     /// <summary>The suggestion service on <paramref name="db"/> with every target the app registers.</summary>
     protected static SuggestionService CreateSuggestionService(ApplicationDbContext db) =>
-        new(db, [new BuildSuggestionTarget(db, CreateBuildService(db))], TimeProvider.System);
+        new(db,
+        [
+            new BuildSuggestionTarget(db, CreateBuildService(db)),
+            new ArticleSuggestionTarget(db, CreateArticleService(db)),
+            new FaqSuggestionTarget(db, CreateFaqService(db))
+        ], TimeProvider.System);
 
     /// <summary>A signed in admin with no claims, as the endpoint handlers receive it.</summary>
     protected static ClaimsPrincipal AdminUser { get; } = new(new ClaimsIdentity());

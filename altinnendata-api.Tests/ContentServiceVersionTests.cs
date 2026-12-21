@@ -522,4 +522,40 @@ public class ContentServiceVersionTests(PostgresDatabase postgres) : TestBase
                 .AddInterceptors(new RaceBeforeFirstSave(race))
                 .Options);
     }
+
+    [Fact]
+    public async Task A_locked_article_update_records_its_summary_and_a_lost_claim_saves_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateArticleService(db).CreateAsync(Draft(), Admin, Ct));
+
+        var lost = await CreateArticleService(db).UpdateAsync(created.Id, _ => Draft(No(title: "Tapt")), Admin,
+            requireUnpublished: false, "Godkjent forslag fra Claude", Ct, _ => Task.FromResult(false));
+        Assert.NotNull(lost.Conflict);
+        db.ChangeTracker.Clear();
+        Assert.Single(await VersionsOf(db, ContentEntityTypes.Article, created.Id));
+
+        var saved = Ok(await CreateArticleService(db).UpdateAsync(created.Id, _ => Draft(No(title: "Ny")), Admin,
+            requireUnpublished: false, "Godkjent forslag fra Claude", Ct, _ => Task.FromResult(true)));
+        Assert.Equal("Ny", saved.Translations.Single().Title);
+        Assert.Equal("Godkjent forslag fra Claude", (await VersionsOf(db, ContentEntityTypes.Article, created.Id)).Last().Summary);
+    }
+
+    [Fact]
+    public async Task A_locked_faq_update_records_its_summary_and_a_lost_claim_saves_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateFaqService(db).CreateAsync(Question(), Admin, Ct));
+
+        var lost = await CreateFaqService(db).UpdateAsync(created.Id, item => Question(anchor: item.Anchor, answer: "Tapt."), Admin,
+            requireUnpublished: false, "Godkjent forslag fra Claude", Ct, _ => Task.FromResult(false));
+        Assert.NotNull(lost.Conflict);
+        db.ChangeTracker.Clear();
+        Assert.Single(await VersionsOf(db, ContentEntityTypes.Faq, created.Id));
+
+        var saved = Ok(await CreateFaqService(db).UpdateAsync(created.Id, item => Question(anchor: item.Anchor, answer: "Ny."), Admin,
+            requireUnpublished: false, "Godkjent forslag fra Claude", Ct, _ => Task.FromResult(true)));
+        Assert.Equal("Ny.", saved.Translations.Single().Answer);
+        Assert.Equal("Godkjent forslag fra Claude", (await VersionsOf(db, ContentEntityTypes.Faq, created.Id)).Last().Summary);
+    }
 }

@@ -97,6 +97,8 @@ namespace altinnendata_api
             builder.Services.AddScoped<altinnendata_api.Features.Faq.FaqService>();
             builder.Services.AddScoped<altinnendata_api.Features.Builds.BuildService>();
             builder.Services.AddScoped<altinnendata_api.Features.Suggestions.ISuggestionTarget, altinnendata_api.Features.Suggestions.BuildSuggestionTarget>();
+            builder.Services.AddScoped<altinnendata_api.Features.Suggestions.ISuggestionTarget, altinnendata_api.Features.Suggestions.ArticleSuggestionTarget>();
+            builder.Services.AddScoped<altinnendata_api.Features.Suggestions.ISuggestionTarget, altinnendata_api.Features.Suggestions.FaqSuggestionTarget>();
             builder.Services.AddScoped<altinnendata_api.Features.Suggestions.SuggestionService>();
             builder.Services.AddHostedService<altinnendata_api.Features.Suggestions.SuggestionPruneService>();
             builder.Services.AddHttpClient("finn")

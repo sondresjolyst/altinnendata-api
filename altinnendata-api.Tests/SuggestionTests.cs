@@ -6,8 +6,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SjolystInnovation.AppKit.Storage.Images;
+using altinnendata_api.Features.Articles;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Faq;
 using altinnendata_api.Features.Shop;
 using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Models;
@@ -843,5 +845,292 @@ public class SuggestionTests(PostgresDatabase postgres) : TestBase
 
         var after = await ReadSuggestionAsync(db, orphan);
         Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Changed), (after.Status, after.OutdatedReason));
+    }
+
+    // Articles and FAQ items. The rows are stored as the suggest tools store them: the item as it is now as the base
+    // snapshot, and the base with the change as the proposal.
+
+    private const string ArticleBody =
+        """[{"id":"a","type":"text","visible":true,"body":"Synlig"},{"id":"h","type":"text","visible":false,"body":"Skjult"}]""";
+
+    /// <summary>A published article. Publishing needs a cover image.</summary>
+    private static async Task<ArticleAdminDto> NewArticleAsync(ApplicationDbContext db)
+    {
+        var input = new ArticleInput(null, true, await NewImageAsync(db),
+            [new ArticleTranslationInput("no", "Om PC", "Kort", JsonDocument.Parse(ArticleBody).RootElement.Clone())]);
+        var result = await CreateArticleService(db).CreateAsync(input, Admin, Ct);
+        Assert.True(result.Succeeded);
+        return result.Value!;
+    }
+
+    private async Task<Article> ReadArticleAsync(ApplicationDbContext db, int id)
+    {
+        await using var read = postgres.NewContextOn(db);
+        return await read.Articles.AsNoTracking().Include(a => a.Translations).SingleAsync(a => a.Id == id, Ct);
+    }
+
+    private async Task<FaqItem> ReadFaqAsync(ApplicationDbContext db, int id)
+    {
+        await using var read = postgres.NewContextOn(db);
+        return await read.FaqItems.AsNoTracking().Include(f => f.Translations).SingleAsync(f => f.Id == id, Ct);
+    }
+
+    private async Task<List<ContentVersion>> VersionsOf(ApplicationDbContext db, string type, int id)
+    {
+        await using var read = postgres.NewContextOn(db);
+        return await read.ContentVersions.AsNoTracking()
+            .Where(v => v.EntityType == type && v.EntityId == id)
+            .OrderBy(v => v.Number).ToListAsync(Ct);
+    }
+
+    /// <summary>Stores a suggestion row for any kind of item, with the given snapshots and images.</summary>
+    private static async Task<int> SuggestRowAsync(ApplicationDbContext db, string type, int id, DateTime baseUpdatedAt,
+        object baseline, object proposed, params string[] imageIds)
+    {
+        var suggestion = new ContentSuggestion
+        {
+            EntityType = type,
+            EntityId = id,
+            BaseUpdatedAt = baseUpdatedAt,
+            Snapshot = JsonSerializer.Serialize(proposed, proposed.GetType(), ContentVersionService.SnapshotOptions),
+            BaseSnapshot = JsonSerializer.Serialize(baseline, baseline.GetType(), ContentVersionService.SnapshotOptions),
+            Reason = "Bedre tekst",
+            ClientName = "Claude",
+            CreatedByUserId = "admin-1",
+            Images = imageIds.Select(i => new ContentSuggestionImage { ContentImageId = i }).ToList()
+        };
+        db.ContentSuggestions.Add(suggestion);
+        await db.SaveChangesAsync(Ct);
+        db.ChangeTracker.Clear();
+        return suggestion.Id;
+    }
+
+    /// <summary>A suggestion of <paramref name="change"/> made to the article as it is now.</summary>
+    private async Task<int> SuggestArticleAsync(ApplicationDbContext db, int id, Func<ArticleSnapshot, ArticleSnapshot> change,
+        params string[] imageIds)
+    {
+        var article = await ReadArticleAsync(db, id);
+        var now = ArticleService.Snapshot(article);
+        return await SuggestRowAsync(db, ContentEntityTypes.Article, id, article.UpdatedAt, now, change(now), imageIds);
+    }
+
+    /// <summary>A suggestion of <paramref name="change"/> made to the FAQ item as it is now.</summary>
+    private async Task<int> SuggestFaqAsync(ApplicationDbContext db, int id, Func<FaqSnapshot, FaqSnapshot> change)
+    {
+        var item = await ReadFaqAsync(db, id);
+        var now = FaqService.Snapshot(item);
+        return await SuggestRowAsync(db, ContentEntityTypes.Faq, id, item.UpdatedAt, now, change(now));
+    }
+
+    /// <summary>An admin save of <paramref name="change"/> to the article through the editor's save.</summary>
+    private static async Task EditArticleAsync(ApplicationDbContext db, int id, Func<ArticleSnapshot, ArticleSnapshot> change)
+    {
+        var result = await CreateArticleService(db).UpdateAsync(id,
+            loaded => ArticleService.ToInput(change(ArticleService.Snapshot(loaded))), Admin, false, Ct);
+        Assert.True(result.Succeeded);
+        db.ChangeTracker.Clear();
+    }
+
+    private static ArticleSnapshot WithNorwegian(ArticleSnapshot s, Func<ArticleSnapshotTranslation, ArticleSnapshotTranslation> change) =>
+        s with { Translations = s.Translations.Select(t => t.Locale == "no" ? change(t) : t).ToList() };
+
+    private static FaqSnapshot WithAnswer(FaqSnapshot s, string answer) =>
+        s with { Translations = s.Translations.Select(t => t.Locale == "no" ? t with { Answer = answer } : t).ToList() };
+
+    private static JsonElement SectionsJson(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private static async Task<FaqAdminDto> NewFaqAsync(ApplicationDbContext db)
+    {
+        var result = await CreateFaqService(db).CreateAsync(
+            new FaqInput($"frakt-{Guid.NewGuid():N}"[..20], true, [new FaqTranslationInput("no", "Hvor sender dere?", "Hele Norge.")]), Admin, Ct);
+        Assert.True(result.Succeeded);
+        return result.Value!;
+    }
+
+    [Fact]
+    public async Task Approving_an_article_title_suggestion_applies_only_the_title_and_records_the_approver()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Ny tittel" }));
+        await EditArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Summary = "Eiers sammendrag" }));
+
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
+        var after = await ReadArticleAsync(db, article.Id);
+        var no = Assert.Single(after.Translations);
+        Assert.Equal(("Ny tittel", "Eiers sammendrag"), (no.Title, no.Summary));
+        Assert.True(JsonElement.DeepEquals(SectionsJson(ArticleBody), SectionsJson(no.SectionsJson)));
+        Assert.Equal((article.Slug, true), (after.Slug, after.Published));
+        var version = (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Last();
+        Assert.Equal((ContentSources.Admin, "approver-1", "Godkjent forslag fra Claude"), (version.Source, version.UserId, version.Summary));
+        var suggestion = await ReadSuggestionAsync(db, id);
+        Assert.Equal((ContentSuggestionStatus.Approved, "approver-1"), (suggestion.Status, suggestion.DecidedByUserId));
+    }
+
+    [Fact]
+    public async Task Approving_an_article_suggestion_after_the_owner_changed_the_same_field_is_outdated_and_writes_no_version()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Ny tittel" }));
+        await EditArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Eiers tittel" }));
+        var versionsBefore = (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Count;
+
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+
+        Assert.Equal((StatusCodes.Status409Conflict, "suggestionOutdated"), (StatusOf(result), Code(result)));
+        Assert.Equal("Eiers tittel", Assert.Single((await ReadArticleAsync(db, article.Id)).Translations).Title);
+        Assert.Equal(versionsBefore, (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Count);
+        var suggestion = await ReadSuggestionAsync(db, id);
+        Assert.Equal((ContentSuggestionStatus.Outdated, ContentSuggestionOutdatedReason.Changed), (suggestion.Status, suggestion.OutdatedReason));
+    }
+
+    [Fact]
+    public async Task An_owner_change_to_a_hidden_block_makes_a_body_suggestion_outdated_and_the_hidden_block_stays()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        // The proposal carries the hidden block as it was at the base, as suggest_article_change builds it.
+        const string proposedBody =
+            """[{"id":"a","type":"text","visible":true,"body":"Bedre"},{"id":"h","type":"text","visible":false,"body":"Skjult"}]""";
+        const string ownerBody =
+            """[{"id":"a","type":"text","visible":true,"body":"Synlig"},{"id":"h","type":"text","visible":false,"body":"Eiers skjulte"}]""";
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Sections = SectionsJson(proposedBody) }));
+        await EditArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Sections = SectionsJson(ownerBody) }));
+        var versionsBefore = (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Count;
+
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+
+        Assert.Equal((StatusCodes.Status409Conflict, "suggestionOutdated"), (StatusOf(result), Code(result)));
+        var no = Assert.Single((await ReadArticleAsync(db, article.Id)).Translations);
+        Assert.True(JsonElement.DeepEquals(SectionsJson(ownerBody), SectionsJson(no.SectionsJson)));
+        Assert.Equal(versionsBefore, (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Count);
+        Assert.Equal(ContentSuggestionOutdatedReason.Changed, (await ReadSuggestionAsync(db, id)).OutdatedReason);
+    }
+
+    [Fact]
+    public async Task Two_approvals_of_an_article_suggestion_at_once_apply_it_once()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Ny tittel" }));
+        var versionsBefore = (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Count;
+        await using var first = postgres.NewContextOn(db);
+        await using var second = postgres.NewContextOn(db);
+
+        var results = await Task.WhenAll(
+            SuggestionEndpoints.Approve(id, Service(first), Approver, Ct),
+            SuggestionEndpoints.Approve(id, Service(second), Approver, Ct));
+
+        Assert.Single(results, r => StatusOf(r) == StatusCodes.Status200OK);
+        Assert.Single(results, r => StatusOf(r) == StatusCodes.Status409Conflict && Code(r) == "suggestionDecided");
+        Assert.Equal(versionsBefore + 1, (await VersionsOf(db, ContentEntityTypes.Article, article.Id)).Count);
+        Assert.Equal(ContentSuggestionStatus.Approved, (await ReadSuggestionAsync(db, id)).Status);
+    }
+
+    [Fact]
+    public async Task A_suggestion_for_an_article_the_owner_unpublished_since_still_approves_and_it_stays_a_draft()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Ny tittel" }));
+        await EditArticleAsync(db, article.Id, s => s with { Published = false });
+
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
+        var after = await ReadArticleAsync(db, article.Id);
+        Assert.Equal(("Ny tittel", false), (Assert.Single(after.Translations).Title, after.Published));
+    }
+
+    [Fact]
+    public async Task Get_returns_the_proposed_article_in_the_admin_shape_next_to_the_current_one()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Ny tittel" }) with { Slug = "annen", Published = false });
+
+        var detail = Assert.IsType<Ok<SuggestionDetailDto>>(await SuggestionEndpoints.Get(id, Service(db), Ct)).Value!;
+
+        Assert.Equal(ContentEntityTypes.Article, detail.EntityType);
+        var current = Assert.IsType<ArticleAdminDto>(detail.Current);
+        var proposed = Assert.IsType<ArticleAdminDto>(detail.Proposed);
+        Assert.Equal("Om PC", current.Translations.Single().Title);
+        Assert.Equal("Ny tittel", proposed.Translations.Single().Title);
+        Assert.Equal((article.Id, article.Slug, true), (proposed.Id, proposed.Slug, proposed.Published));
+        Assert.Equal("Om PC", detail.Suggestion.Title);
+    }
+
+    [Fact]
+    public async Task Deleting_an_article_deletes_its_suggestions_and_their_unused_images()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var other = await NewArticleAsync(db);
+        // A cover the suggest tool imported: only the suggestion uses it.
+        var importedCover = await NewImageAsync(db);
+        await SuggestArticleAsync(db, article.Id, s => s with { CoverImageId = importedCover }, importedCover);
+        var kept = await SuggestArticleAsync(db, other.Id, s => WithNorwegian(s, t => t with { Title = "Annen" }));
+
+        Assert.True((await CreateArticleService(db).DeleteAsync(article.Id, Admin, Ct)).Succeeded);
+
+        await using var read = postgres.NewContextOn(db);
+        Assert.False(await read.ContentSuggestions.AnyAsync(s => s.EntityType == ContentEntityTypes.Article && s.EntityId == article.Id, Ct));
+        Assert.True(await read.ContentSuggestions.AnyAsync(s => s.Id == kept, Ct));
+        Assert.False(await read.ContentImages.AnyAsync(i => i.Id == importedCover, Ct));
+    }
+
+    [Fact]
+    public async Task Approving_a_faq_answer_suggestion_applies_the_answer()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var faq = await NewFaqAsync(db);
+        var id = await SuggestFaqAsync(db, faq.Id, s => WithAnswer(s, "Hele Norge og Svalbard."));
+
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
+        var after = await ReadFaqAsync(db, faq.Id);
+        Assert.Equal(("Hvor sender dere?", "Hele Norge og Svalbard."), (after.Translations.Single().Question, after.Translations.Single().Answer));
+        Assert.Equal((faq.Anchor, true), (after.Anchor, after.IsPublished));
+        var version = (await VersionsOf(db, ContentEntityTypes.Faq, faq.Id)).Last();
+        Assert.Equal((ContentSources.Admin, "approver-1", "Godkjent forslag fra Claude"), (version.Source, version.UserId, version.Summary));
+        Assert.Equal(ContentSuggestionStatus.Approved, (await ReadSuggestionAsync(db, id)).Status);
+    }
+
+    [Fact]
+    public async Task Approving_a_faq_suggestion_after_the_owner_changed_the_answer_is_outdated()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var faq = await NewFaqAsync(db);
+        var id = await SuggestFaqAsync(db, faq.Id, s => WithAnswer(s, "Hele Norge og Svalbard."));
+        Assert.True((await CreateFaqService(db).UpdateAsync(faq.Id,
+            item => FaqService.ToInput(WithAnswer(FaqService.Snapshot(item), "Bare Oslo.")), Admin, false, Ct)).Succeeded);
+        db.ChangeTracker.Clear();
+        var versionsBefore = (await VersionsOf(db, ContentEntityTypes.Faq, faq.Id)).Count;
+
+        var result = await SuggestionEndpoints.Approve(id, Service(db), Approver, Ct);
+
+        Assert.Equal((StatusCodes.Status409Conflict, "suggestionOutdated"), (StatusOf(result), Code(result)));
+        Assert.Equal("Bare Oslo.", (await ReadFaqAsync(db, faq.Id)).Translations.Single().Answer);
+        Assert.Equal(versionsBefore, (await VersionsOf(db, ContentEntityTypes.Faq, faq.Id)).Count);
+    }
+
+    [Fact]
+    public async Task Deleting_a_faq_item_deletes_its_suggestions()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var faq = await NewFaqAsync(db);
+        var other = await NewFaqAsync(db);
+        await SuggestFaqAsync(db, faq.Id, s => WithAnswer(s, "Ny."));
+        var kept = await SuggestFaqAsync(db, other.Id, s => WithAnswer(s, "Annen."));
+
+        Assert.True((await CreateFaqService(db).DeleteAsync(faq.Id, Admin, Ct)).Succeeded);
+
+        await using var read = postgres.NewContextOn(db);
+        Assert.False(await read.ContentSuggestions.AnyAsync(s => s.EntityType == ContentEntityTypes.Faq && s.EntityId == faq.Id, Ct));
+        Assert.True(await read.ContentSuggestions.AnyAsync(s => s.Id == kept, Ct));
     }
 }

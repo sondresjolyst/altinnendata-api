@@ -235,8 +235,17 @@ namespace altinnendata_api.Features.Suggestions
                 .Select(i => i.ContentImageId)
                 .Distinct()
                 .ToListAsync(ct);
-            // The image rows go with each suggestion through the cascade.
-            await db.ContentSuggestions.Where(s => s.EntityType == entityType && s.EntityId == entityId).ExecuteDeleteAsync(ct);
+            var suggestions = db.ContentSuggestions.Where(s => s.EntityType == entityType && s.EntityId == entityId);
+            if (db.Database.IsRelational())
+            {
+                // The image rows go with each suggestion through the cascade.
+                await suggestions.ExecuteDeleteAsync(ct);
+            }
+            else
+            {
+                // A provider without bulk deletes, such as the in-memory test database, removes them on the caller's save.
+                db.ContentSuggestions.RemoveRange(await suggestions.Include(s => s.Images).ToListAsync(ct));
+            }
             return imageIds;
         }
 

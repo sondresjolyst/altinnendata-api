@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Helpers;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
@@ -109,7 +110,7 @@ namespace altinnendata_api.Features.Articles
             input = ForSource(input, source);
             if (await ValidateAsync(input, ct) is { } invalid) return invalid;
 
-            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, validate: false, ct);
+            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, validate: false, lockRow: false, summary: null, claim: null, ct);
         }
 
         /// <summary>
@@ -120,7 +121,20 @@ namespace altinnendata_api.Features.Articles
         public Task<ServiceResult<ArticleAdminDto>> UpdateAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, CancellationToken ct) =>
             SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
-                restoring: null, validate: true, ct);
+                restoring: null, validate: true, lockRow: false, summary: null, claim: null, ct);
+
+        /// <summary>
+        /// Like the overload above, with the article row locked before it is read, so <paramref name="inputFor"/>
+        /// decides from the same state the save writes over. <paramref name="inputFor"/> can run more than once and
+        /// must not have side effects. <paramref name="summary"/> replaces the summary the history list shows.
+        /// <paramref name="claim"/> runs inside the save's transaction, after the article and its version are written
+        /// and before the commit. When it returns false the save is rolled back and the result is a conflict.
+        /// </summary>
+        public Task<ServiceResult<ArticleAdminDto>> UpdateAsync(
+            int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, string? summary,
+            CancellationToken ct, Func<CancellationToken, Task<bool>>? claim = null) =>
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
+                restoring: null, validate: true, lockRow: true, summary, claim, ct);
 
         /// <summary>
         /// Puts back the content of version <paramref name="number"/>. The article keeps its current publish state,
@@ -135,10 +149,10 @@ namespace altinnendata_api.Features.Articles
 
             var snapshot = JsonSerializer.Deserialize<ArticleSnapshot>(version.Snapshot, ContentVersionService.SnapshotOptions)!;
             return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { Published = current.Published }, source,
-                requireUnpublished: false, restoring: number, validate: true, ct);
+                requireUnpublished: false, restoring: number, validate: true, lockRow: false, summary: null, claim: null, ct);
         }
 
-        /// <summary>Deletes the article with its versions, then the images nothing else uses.</summary>
+        /// <summary>Deletes the article with its versions and suggestions, then the images nothing else uses.</summary>
         public async Task<ServiceResult<bool>> DeleteAsync(int id, ChangeSource source, CancellationToken ct)
         {
             if (source.Kind != ChangeSource.AdminKind) return ServiceResult<bool>.Failed(AdminOnly);
@@ -150,6 +164,8 @@ namespace altinnendata_api.Features.Articles
 
                 imageIds = article.Images.Select(i => i.ContentImageId).ToList();
                 if (article.CoverImageId != null) imageIds.Add(article.CoverImageId);
+                // The suggestions go with the article, so their images are checked too.
+                imageIds.AddRange(await SuggestionService.DeleteForAsync(db, ContentEntityTypes.Article, id, ct));
 
                 db.Articles.Remove(article);
                 try
@@ -182,13 +198,13 @@ namespace altinnendata_api.Features.Articles
         /// </summary>
         private async Task<ServiceResult<ArticleAdminDto>> SaveWithRetryAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            bool validate, CancellationToken ct)
+            bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, validate, ct);
+                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, validate, lockRow, summary, claim, ct);
                 }
                 catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
                 {
@@ -211,14 +227,15 @@ namespace altinnendata_api.Features.Articles
         /// </summary>
         private async Task<ServiceResult<ArticleAdminDto>> SaveAsync(
             int id, Func<Article, ArticleInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            bool validate, CancellationToken ct)
+            bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             List<string> dropped;
             IReadOnlyList<string> pruned;
             await using (var transaction = await db.Database.BeginTransactionAsync(ct))
             {
-                // A guarded write and a restore decide from the current state, so they hold the row while they read it.
-                if ((requireUnpublished || restoring != null) && db.Database.IsRelational())
+                // A guarded write, a restore and a locked update decide from the current state, so they hold the row
+                // while they read it.
+                if ((requireUnpublished || restoring != null || lockRow) && db.Database.IsRelational())
                     await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Articles\" WHERE \"Id\" = {id} FOR UPDATE", ct);
 
                 // Read before the article, so a writer that commits after the read is seen by the check below.
@@ -287,15 +304,21 @@ namespace altinnendata_api.Features.Articles
                     return ArticleChanged();
                 }
 
-                var (action, summary) = restoring is { } number
+                var (action, described) = restoring is { } number
                     ? (ContentActions.Restore, $"Gjenopprettet versjon {number}")
                     : Describe(before, Snapshot(article));
                 await versions.LockAsync(ContentEntityTypes.Article, article.Id, ct);
                 if (await versions.LatestNumberAsync(ContentEntityTypes.Article, article.Id, ct) != latest)
                     throw new StaleReadException();
                 pruned = await versions.AddAsync(ContentEntityTypes.Article, article.Id, action,
-                    before, ImageIds(before), source, summary, ct);
+                    before, ImageIds(before), source, summary ?? described, ct);
                 await db.SaveChangesAsync(ct);
+                if (claim != null && !await claim(ct))
+                {
+                    // Leaving without a commit rolls the article and its version back.
+                    db.ChangeTracker.Clear();
+                    return ArticleChanged();
+                }
                 await transaction.CommitAsync(ct);
             }
 
@@ -316,7 +339,7 @@ namespace altinnendata_api.Features.Articles
         }
 
         /// <summary>The article as it is now, in the shape a version stores.</summary>
-        private static ArticleSnapshot Snapshot(Article article) => new(
+        internal static ArticleSnapshot Snapshot(Article article) => new(
             article.Slug,
             article.Published,
             article.CoverImageId,
@@ -325,7 +348,8 @@ namespace altinnendata_api.Features.Articles
                 .Select(t => new ArticleSnapshotTranslation(t.Locale, t.Title, t.Summary, JsonDocument.Parse(t.SectionsJson).RootElement.Clone()))
                 .ToList());
 
-        private static ArticleInput ToInput(ArticleSnapshot snapshot) => new(
+        /// <summary>The snapshot as a save takes it.</summary>
+        internal static ArticleInput ToInput(ArticleSnapshot snapshot) => new(
             snapshot.Slug,
             snapshot.Published,
             snapshot.CoverImageId,
