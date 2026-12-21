@@ -159,4 +159,23 @@ public class ArticleSnapshotFieldsTests
         Assert.True(ArticleSnapshotFields.Outdated(a, proposed, proposed));
         Assert.True(ArticleSnapshotFields.Outdated(a, a, a));
     }
+
+    [Fact]
+    public void Body_compares_by_json_value_not_by_text()
+    {
+        var a = Article();
+        var reordered = WithNo(a, t => t with
+        {
+            Sections = JsonDocument.Parse("[{\"text\":\"Norsk\",\"type\":\"text\",\"n\":1.0}]").RootElement.Clone()
+        });
+        var baseline = WithNo(a, t => t with
+        {
+            Sections = JsonDocument.Parse("[{\"type\":\"text\",\"text\":\"Norsk\",\"n\":1}]").RootElement.Clone()
+        });
+
+        Assert.Empty(ArticleSnapshotFields.Changed(baseline, reordered));
+
+        var proposed = WithNo(baseline, t => t with { Title = "Forslag" });
+        Assert.False(ArticleSnapshotFields.Outdated(baseline, proposed, reordered));
+    }
 }

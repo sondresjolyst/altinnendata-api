@@ -39,7 +39,20 @@ namespace altinnendata_api.Features.Suggestions
         }
 
         /// <summary>True when <paramref name="a"/> and <paramref name="b"/> hold the same value for <paramref name="field"/>.</summary>
-        public static bool Same(ArticleSnapshot a, ArticleSnapshot b, string field) => Json(Value(a, field)) == Json(Value(b, field));
+        public static bool Same(ArticleSnapshot a, ArticleSnapshot b, string field)
+        {
+            if (field.StartsWith(BodyPrefix, StringComparison.Ordinal))
+            {
+                var locale = Key(field[BodyPrefix.Length..]);
+                var left = TranslationIn(a, locale)?.Sections;
+                var right = TranslationIn(b, locale)?.Sections;
+                var leftSet = left is { ValueKind: not JsonValueKind.Undefined };
+                var rightSet = right is { ValueKind: not JsonValueKind.Undefined };
+                if (leftSet != rightSet) return false;
+                return !leftSet || JsonElement.DeepEquals(left!.Value, right!.Value);
+            }
+            return Json(Value(a, field)) == Json(Value(b, field));
+        }
 
         /// <summary>True when the two snapshots are the same in every compared field.</summary>
         public static bool Same(ArticleSnapshot a, ArticleSnapshot b) => Changed(a, b).Count == 0;
@@ -60,7 +73,8 @@ namespace altinnendata_api.Features.Suggestions
         /// <paramref name="current"/> with the values of <paramref name="fields"/> taken from <paramref name="proposed"/>.
         /// Every other field keeps its current value, and the slug and published state always come from
         /// <paramref name="current"/>. A locale the proposal lacks is removed, and a locale the article lacks is added
-        /// from the proposal. Translations stay in the order a stored article lists them.
+        /// from the proposal. Translations stay in the order a stored article lists them. Callers pass the fields from
+        /// <see cref="Changed"/>. Passing a subset of the fields of a removed locale removes the whole translation.
         /// </summary>
         public static ArticleSnapshot Apply(ArticleSnapshot current, ArticleSnapshot proposed, IEnumerable<string> fields)
         {
