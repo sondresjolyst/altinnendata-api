@@ -242,6 +242,28 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task TheAccountEraser_ClearsTheDeletedUsersIdOnSuggestions()
+    {
+        await using var db = await postgres.NewContextAsync();
+        ContentSuggestion Suggestion(string reason, string? createdBy, string? decidedBy) => new()
+        {
+            EntityType = "faq", EntityId = 1, Snapshot = "{}", Reason = reason, ClientName = "Claude",
+            CreatedByUserId = createdBy, DecidedByUserId = decidedBy
+        };
+        db.ContentSuggestions.AddRange(
+            Suggestion("A", "gone", "stays"),
+            Suggestion("B", "stays", "gone"),
+            Suggestion("C", "stays", "stays"));
+        await db.SaveChangesAsync(Ct);
+
+        await new ContentVersionUserEraser(db).EraseAsync(new User { Id = "gone", FirstName = "A", LastName = "B" }, Ct);
+
+        await using var read = postgres.NewContextOn(db);
+        var users = await read.ContentSuggestions.OrderBy(s => s.Reason).Select(s => new { s.CreatedByUserId, s.DecidedByUserId }).ToListAsync(Ct);
+        Assert.Equal([(null, "stays"), ("stays", null), ("stays", "stays")], users.Select(s => (s.CreatedByUserId, s.DecidedByUserId)));
+    }
+
+    [Fact]
     public async Task TheSummary_IsTrimmedOnATextElementBoundary()
     {
         await using var db = await postgres.NewContextAsync();
