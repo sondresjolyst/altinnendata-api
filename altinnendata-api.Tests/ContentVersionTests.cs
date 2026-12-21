@@ -183,17 +183,14 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var held = await NewImageAsync(db);
         var loose = await NewImageAsync(db);
-        db.PcBuilds.Add(new PcBuild
+        var build = new PcBuild { Slug = $"forslag-{Guid.NewGuid():N}" };
+        db.PcBuilds.Add(build);
+        await db.SaveChangesAsync(Ct);
+        db.ContentSuggestions.Add(new ContentSuggestion
         {
-            Slug = $"forslag-{Guid.NewGuid():N}",
-            Suggestions =
-            [
-                new BuildSuggestion
-                {
-                    Snapshot = "{}", Reason = "Nytt bilde", ClientName = "Claude",
-                    Images = [new BuildSuggestionImage { ContentImageId = held }]
-                }
-            ]
+            EntityType = ContentEntityTypes.Build, EntityId = build.Id,
+            Snapshot = "{}", Reason = "Nytt bilde", ClientName = "Claude",
+            Images = [new ContentSuggestionImage { ContentImageId = held }]
         });
         await db.SaveChangesAsync(Ct);
 
@@ -242,6 +239,28 @@ public class ContentVersionTests(PostgresDatabase postgres) : TestBase
         var users = await read.ContentVersions.OrderBy(v => v.Summary).Select(v => new { v.Summary, v.UserId, v.ClientName }).ToListAsync(Ct);
         Assert.Equal([("A", null), ("B", null), ("C", "stays")], users.Select(v => (v.Summary, v.UserId)));
         Assert.Equal("Claude", users[1].ClientName);
+    }
+
+    [Fact]
+    public async Task TheAccountEraser_ClearsTheDeletedUsersIdOnSuggestions()
+    {
+        await using var db = await postgres.NewContextAsync();
+        ContentSuggestion Suggestion(string reason, string? createdBy, string? decidedBy) => new()
+        {
+            EntityType = "faq", EntityId = 1, Snapshot = "{}", Reason = reason, ClientName = "Claude",
+            CreatedByUserId = createdBy, DecidedByUserId = decidedBy
+        };
+        db.ContentSuggestions.AddRange(
+            Suggestion("A", "gone", "stays"),
+            Suggestion("B", "stays", "gone"),
+            Suggestion("C", "stays", "stays"));
+        await db.SaveChangesAsync(Ct);
+
+        await new ContentVersionUserEraser(db).EraseAsync(new User { Id = "gone", FirstName = "A", LastName = "B" }, Ct);
+
+        await using var read = postgres.NewContextOn(db);
+        var users = await read.ContentSuggestions.OrderBy(s => s.Reason).Select(s => new { s.CreatedByUserId, s.DecidedByUserId }).ToListAsync(Ct);
+        Assert.Equal([(null, "stays"), ("stays", null), ("stays", "stays")], users.Select(s => (s.CreatedByUserId, s.DecidedByUserId)));
     }
 
     [Fact]

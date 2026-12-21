@@ -108,6 +108,30 @@ public class ArticleEndpointTests(BadRequestsTests.ApiFactory factory) : IClassF
     }
 
     [Fact]
+    public async Task Update_AsAdmin_WithAnOutdatedExpectedUpdatedAt_Answers409ArticleChanged()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = "admin@altinnendata.invalid", password = "Password1!" }, ct);
+        login.EnsureSuccessStatusCode();
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("token").GetString();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        ArticleAdminDto created;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var articles = scope.ServiceProvider.GetRequiredService<ArticleService>();
+            created = (await articles.CreateAsync(Input("Første"), ChangeSource.Admin("seeder"), ct)).Value!;
+            Assert.True((await articles.UpdateAsync(created.Id, Input("Andre"), ChangeSource.Admin("seeder"), requireUnpublished: false, ct)).Succeeded);
+        }
+
+        var response = await client.PutAsJsonAsync($"/api/articles/{created.Id}", Input("Gammel") with { ExpectedUpdatedAt = created.UpdatedAt }, ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("articleChanged", (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("code").GetString());
+    }
+
+    [Fact]
     public void TheContentVersionEraser_RunsOnAccountDeletion()
     {
         using var scope = factory.Services.CreateScope();

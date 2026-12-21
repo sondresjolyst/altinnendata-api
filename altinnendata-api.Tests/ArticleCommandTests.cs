@@ -261,6 +261,38 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task An_update_from_a_form_loaded_before_another_save_is_refused_and_changes_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = await CreateAsync(db, Draft());
+        // An approved suggestion or another tab saves after the form was loaded.
+        await UpdateAsync(db, created.Id, Draft(No(title: "Godkjent forslag")));
+
+        var result = await ArticleCommands.Update(created.Id,
+            Draft(No(title: "Gammelt skjema")) with { ExpectedUpdatedAt = created.UpdatedAt }, CreateArticleService(db), AdminUser, Ct);
+
+        var problem = Assert.IsType<ProblemHttpResult>(result);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Equal("articleChanged", problem.ProblemDetails.Extensions["code"]);
+        Assert.Equal("The article was changed by someone else. Reload the page and try again.", problem.ProblemDetails.Detail);
+        db.ChangeTracker.Clear();
+        var title = await db.ArticleTranslations.AsNoTracking().Where(t => t.ArticleId == created.Id).Select(t => t.Title).SingleAsync(Ct);
+        Assert.Equal("Godkjent forslag", title);
+    }
+
+    [Fact]
+    public async Task An_update_from_a_form_loaded_after_the_last_save_succeeds()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = await CreateAsync(db, Draft());
+        var saved = await UpdateAsync(db, created.Id, Draft(No(title: "Andre")));
+
+        var updated = await UpdateAsync(db, created.Id, Draft(No(title: "Tredje")) with { ExpectedUpdatedAt = saved.UpdatedAt });
+
+        Assert.Equal("Tredje", updated.Translations[0].Title);
+    }
+
+    [Fact]
     public async Task A_slug_edit_on_a_published_article_keeps_a_redirect_from_the_old_slug()
     {
         await using var db = await postgres.NewContextAsync();
@@ -553,13 +585,32 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         var image = await NewImageAsync(db);
         var created = await CreateAsync(db, Draft(No(sections: Sections(image))));
         await using var other = postgres.NewContextOn(db);
-        await using var racing = RaceBeforeFirstSave.On(db, async () =>
-            Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, CreateArticleService(other), AdminUser, Ct)));
+        // The delete locks the article row first, so the other delete runs just before that lock.
+        await using var racing = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(db.Database.GetConnectionString())
+            .AddInterceptors(new RaceBeforeRowLock(async () =>
+                Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, CreateArticleService(other), AdminUser, Ct))))
+            .Options);
 
         var result = await ArticleCommands.Delete(created.Id, CreateArticleService(racing), AdminUser, Ct);
 
         Assert.IsType<NotFound>(result);
         Assert.False(await db.Articles.AnyAsync(a => a.Id == created.Id, Ct));
+    }
+
+    /// <summary>Runs <paramref name="race"/> to the end just before the first row lock of the context goes to the database.</summary>
+    private sealed class RaceBeforeRowLock(Func<Task> race) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _ran;
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FOR UPDATE", StringComparison.Ordinal) && Interlocked.Exchange(ref _ran, 1) == 0)
+                await race();
+            return result;
+        }
     }
 
     /// <summary>Runs <paramref name="race"/> to the end just before the first save of the context goes to the database.</summary>

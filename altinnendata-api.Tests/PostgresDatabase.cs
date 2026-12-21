@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -22,8 +24,11 @@ public sealed class PostgresDatabase : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _container.DisposeAsync();
 
-    /// <summary>A context on a new, migrated database.</summary>
-    public async Task<ApplicationDbContext> NewContextAsync()
+    /// <summary>
+    /// A context on a new database, migrated to <paramref name="migration"/> when it is given and to the newest
+    /// migration otherwise.
+    /// </summary>
+    public async Task<ApplicationDbContext> NewContextAsync(string? migration = null)
     {
         var connectionString = new NpgsqlConnectionStringBuilder(_container.GetConnectionString())
         {
@@ -34,7 +39,8 @@ public sealed class PostgresDatabase : IAsyncLifetime
         }.ConnectionString;
 
         var db = Create(connectionString);
-        await db.Database.MigrateAsync();
+        if (migration == null) await db.Database.MigrateAsync();
+        else await db.GetService<IMigrator>().MigrateAsync(migration);
         return db;
     }
 

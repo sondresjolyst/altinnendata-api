@@ -9,6 +9,8 @@ using SjolystInnovation.AppKit.Mcp;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Suggestions;
+using altinnendata_api.Helpers;
 using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Mcp
@@ -16,7 +18,7 @@ namespace altinnendata_api.Features.Mcp
     /// <summary>
     /// Write tools for computers (PC builds). The assistant creates a computer as an unpublished draft and edits it
     /// while it is a draft as <see cref="BuildService.IsMcpDraftAsync"/> sees it. A change to any other computer is
-    /// stored as a <see cref="BuildSuggestion"/> that an admin approves or rejects, and the computer is left as it is.
+    /// stored as a <see cref="ContentSuggestion"/> that an admin approves or rejects, and the computer is left as it is.
     /// Every draft write goes through <see cref="BuildService"/> with an MCP change source, so it is never published
     /// and is recorded in the history. Images are resolved before the save, so no download runs inside its transaction.
     /// An instance serves one tool call, so the images it imported belong to that call.
@@ -30,7 +32,7 @@ namespace altinnendata_api.Features.Mcp
         IConfiguration config,
         IValidator<BuildToolInput> inputValidator,
         IValidator<CreateBuildDto> buildValidator,
-        BuildSuggestionService suggestions,
+        SuggestionService suggestions,
         ILogger<BuildWriteTools> logger)
     {
         /// <summary>The most images one call downloads. Images already on the site do not count.</summary>
@@ -43,16 +45,9 @@ namespace altinnendata_api.Features.Mcp
 
         public const string DraftSuggestionMessage = "This computer is a draft. Use update_build_draft.";
 
-        public const int MaxPendingSuggestions = 10;
+        public static readonly string TooManySuggestions = SuggestionToolText.TooMany("This computer");
 
-        public static readonly string TooManySuggestions =
-            $"This computer already has {MaxPendingSuggestions} suggestions waiting for the owner. Wait until the owner has handled them.";
-
-        public const string NothingChanged = "The suggestion changes nothing.";
-
-        public const string ReasonMissing = "Give a reason for the change. The owner reads it before approving.";
-
-        public static readonly string ReasonTooLong = $"The reason is too long (max {BuildSuggestion.MaxReasonLength} characters).";
+        public const string NothingChanged = SuggestionToolText.NothingChanged;
 
         public const string UpdatedAtMissing =
             "Give the updatedAt you read with get_build, so a change made since is not overwritten.";
@@ -156,9 +151,8 @@ namespace altinnendata_api.Features.Mcp
             [Description("The updatedAt that get_build returned, as it was given.")] DateTime? updatedAt = null,
             CancellationToken ct = default)
         {
-            if (string.IsNullOrWhiteSpace(reason)) return ToolResults.Error(ReasonMissing);
-            reason = reason.Trim();
-            if (reason.Length > BuildSuggestion.MaxReasonLength) return ToolResults.Error(ReasonTooLong);
+            var (checkedReason, reasonError) = SuggestionToolText.CheckReason(reason);
+            if (reasonError != null) return ToolResults.Error(reasonError);
             if (updatedAt == null) return ToolResults.Error(UpdatedAtMissing);
             if (await CheckInputAsync(build, ct) is { } refused) return refused;
 
@@ -167,10 +161,9 @@ namespace altinnendata_api.Features.Mcp
             if (current == null) return ToolResults.Error(NotFound(id));
             if (current.HeldByOrderId != null) return ToolResults.Error(BuildService.HeldMessage);
             if (await BuildService.IsMcpDraftAsync(db, current, ct)) return ToolResults.Error(DraftSuggestionMessage);
-            if (!BuildService.SameMillisecond(updatedAt.Value, current.UpdatedAt)) return ToolResults.Error(ToolErrors.Changed);
-            // Suggestions that can no longer be approved do not count.
-            await suggestions.MarkStaleAsync(id, ct);
-            if (await db.BuildSuggestions.CountAsync(s => s.PcBuildId == id && s.Status == BuildSuggestionStatus.Pending, ct) >= MaxPendingSuggestions)
+            if (!Timestamps.SameMillisecond(updatedAt.Value, current.UpdatedAt)) return ToolResults.Error(ToolErrors.Changed);
+            // Checked before any download. Suggestions that can no longer be approved do not count.
+            if (await suggestions.CountPendingAsync(ContentEntityTypes.Build, id, ct) >= SuggestionService.MaxPendingPerItem)
                 return ToolResults.Error(TooManySuggestions);
 
             var source = await caller.SourceAsync(request.User, ct);
@@ -194,7 +187,9 @@ namespace altinnendata_api.Features.Mcp
                 var input = snapshot.ToInput();
                 // The build the input was merged onto. Approval applies only the fields where the two differ.
                 var baseline = JsonSerializer.Serialize(BuildSnapshot.From(current), ContentVersionService.SnapshotOptions);
-                if (JsonSerializer.Serialize(snapshot, ContentVersionService.SnapshotOptions) == baseline)
+                var proposed = JsonSerializer.Serialize(snapshot, ContentVersionService.SnapshotOptions);
+                // Checked here too, so a suggestion that changes nothing is not refused for the computer's own faults.
+                if (SuggestionService.ChangesNothing(baseline, proposed))
                 {
                     await CleanUpAsync(id);
                     return ToolResults.Error(failures.Count == 0 ? NothingChanged : $"{NothingChanged} {string.Join(" ", failures)}");
@@ -214,22 +209,19 @@ namespace altinnendata_api.Features.Mcp
                     return ToolResults.Error(unknown);
                 }
 
-                var suggestion = new BuildSuggestion
+                var created = await suggestions.CreateAsync(ContentEntityTypes.Build, id, current.UpdatedAt, baseline, proposed,
+                    snapshot.ImageIds, checkedReason!, source, ct);
+                if (created.Suggestion is not { } suggestion)
                 {
-                    PcBuildId = id,
-                    BaseUpdatedAt = current.UpdatedAt,
-                    Snapshot = JsonSerializer.Serialize(snapshot, ContentVersionService.SnapshotOptions),
-                    BaseSnapshot = baseline,
-                    Reason = reason,
-                    Status = BuildSuggestionStatus.Pending,
-                    CreatedByUserId = source.UserId,
-                    ClientName = source.ClientName ?? "MCP client",
-                    CreatedAt = DateTime.UtcNow,
-                    Images = snapshot.ImageIds.Distinct(StringComparer.Ordinal)
-                        .Select(imageId => new BuildSuggestionImage { ContentImageId = imageId }).ToList(),
-                };
-                db.BuildSuggestions.Add(suggestion);
-                await db.SaveChangesAsync(ct);
+                    await CleanUpAsync(id);
+                    return ToolResults.Error(created.Outcome switch
+                    {
+                        SuggestionCreateOutcome.NotFound => NotFound(id),
+                        SuggestionCreateOutcome.TooMany => TooManySuggestions,
+                        SuggestionCreateOutcome.NothingChanged => NothingChanged,
+                        _ => ToolErrors.Changed,
+                    });
+                }
 
                 return ToolResults.Ok(new
                 {

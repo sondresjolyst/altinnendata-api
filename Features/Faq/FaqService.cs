@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Suggestions;
+using altinnendata_api.Helpers;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
 
@@ -24,6 +26,10 @@ namespace altinnendata_api.Features.Faq
     public class FaqService(ApplicationDbContext db, ContentVersionService versions, IValidator<FaqInput> validator)
     {
         private const string AnchorIndex = "IX_FaqItems_Anchor";
+
+        /// <summary>The 409 for a save from a form loaded before the item was last saved. The admin form knows the code.</summary>
+        private const string ChangedCode = "faqChanged";
+        private const string ChangedMessage = "The question was changed by someone else. Reload the page and try again.";
         private const int MaxSaveAttempts = 3;
 
         /// <summary>Restore and delete are admin actions. The MCP tools never call them.</summary>
@@ -80,7 +86,7 @@ namespace altinnendata_api.Features.Faq
             input = ForSource(input, source);
             if (await ValidateAsync(input, ct) is { } invalid) return invalid;
 
-            return await SaveWithRetryAsync(id, _ => input, source, requireUnpublished, restoring: null, validate: false, ct);
+            return await SaveWithRetryAsync(id, _ => input, input.ExpectedUpdatedAt, source, requireUnpublished, restoring: null, validate: false, lockRow: false, summary: null, claim: null, ct);
         }
 
         /// <summary>
@@ -90,8 +96,21 @@ namespace altinnendata_api.Features.Faq
         /// </summary>
         public Task<ServiceResult<FaqAdminDto>> UpdateAsync(
             int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, CancellationToken ct) =>
-            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), source, requireUnpublished,
-                restoring: null, validate: true, ct);
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), null, source, requireUnpublished,
+                restoring: null, validate: true, lockRow: false, summary: null, claim: null, ct);
+
+        /// <summary>
+        /// Like the overload above, with the item row locked before it is read, so <paramref name="inputFor"/>
+        /// decides from the same state the save writes over. <paramref name="inputFor"/> can run more than once and
+        /// must not have side effects. <paramref name="summary"/> replaces the summary the history list shows.
+        /// <paramref name="claim"/> runs inside the save's transaction, after the item and its version are written
+        /// and before the commit. When it returns false the save is rolled back and the result is a conflict.
+        /// </summary>
+        public Task<ServiceResult<FaqAdminDto>> UpdateAsync(
+            int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, string? summary,
+            CancellationToken ct, Func<CancellationToken, Task<bool>>? claim = null) =>
+            SaveWithRetryAsync(id, current => ForSource(inputFor(current), source), null, source, requireUnpublished,
+                restoring: null, validate: true, lockRow: true, summary, claim, ct);
 
         /// <summary>
         /// Puts back the content of version <paramref name="number"/>. The item keeps its current publish state,
@@ -105,35 +124,45 @@ namespace altinnendata_api.Features.Faq
             if (version == null) return ServiceResult<FaqAdminDto>.Missing();
 
             var snapshot = JsonSerializer.Deserialize<FaqSnapshot>(version.Snapshot, ContentVersionService.SnapshotOptions)!;
-            return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { IsPublished = current.IsPublished }, source,
-                requireUnpublished: false, restoring: number, validate: true, ct);
+            return await SaveWithRetryAsync(id, current => ToInput(snapshot) with { IsPublished = current.IsPublished }, null, source,
+                requireUnpublished: false, restoring: number, validate: true, lockRow: false, summary: null, claim: null, ct);
         }
 
-        /// <summary>Deletes the item with its versions.</summary>
+        /// <summary>Deletes the item with its versions and suggestions, then the suggestion images nothing else uses.</summary>
         public async Task<ServiceResult<bool>> DeleteAsync(int id, ChangeSource source, CancellationToken ct)
         {
             if (source.Kind != ChangeSource.AdminKind) return ServiceResult<bool>.Failed(AdminOnly);
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            var item = await db.FaqItems.FirstOrDefaultAsync(f => f.Id == id, ct);
-            if (item == null) return ServiceResult<bool>.Missing();
-
-            db.FaqItems.Remove(item);
-            try
+            IReadOnlyList<string> imageIds;
+            await using (var transaction = await db.Database.BeginTransactionAsync(ct))
             {
+                // An approval locks the row before it claims the suggestion, so the delete takes the row first too.
+                if (db.Database.IsRelational())
+                    await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"FaqItems\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+                var item = await db.FaqItems.FirstOrDefaultAsync(f => f.Id == id, ct);
+                if (item == null) return ServiceResult<bool>.Missing();
+
+                // The suggestions go with the item, so their images are checked too.
+                imageIds = await SuggestionService.DeleteForAsync(db, ContentEntityTypes.Faq, id, ct);
+                db.FaqItems.Remove(item);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
+                {
+                    // Another request deleted the item after it was read.
+                    return ServiceResult<bool>.Missing();
+                }
+
+                // The history goes with the item. Reading it after the item row is gone means a save that
+                // committed meanwhile has its version in the list, and no later save can add one.
+                db.ContentVersions.RemoveRange(await db.ContentVersions
+                    .Where(v => v.EntityType == ContentEntityTypes.Faq && v.EntityId == id).ToListAsync(ct));
                 await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
-            {
-                // Another request deleted the item after it was read.
-                return ServiceResult<bool>.Missing();
+                await transaction.CommitAsync(ct);
             }
 
-            // The history goes with the item. Reading it after the item row is gone means a save that
-            // committed meanwhile has its version in the list, and no later save can add one.
-            db.ContentVersions.RemoveRange(await db.ContentVersions
-                .Where(v => v.EntityType == ContentEntityTypes.Faq && v.EntityId == id).ToListAsync(ct));
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
+            await versions.CleanUpImagesAsync(ContentEntityTypes.Faq, id, imageIds);
             return ServiceResult<bool>.Ok(true);
         }
 
@@ -142,14 +171,14 @@ namespace altinnendata_api.Features.Faq
         /// another writer committed while it ran. Either way the stopped attempt has saved nothing.
         /// </summary>
         private async Task<ServiceResult<FaqAdminDto>> SaveWithRetryAsync(
-            int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            bool validate, CancellationToken ct)
+            int id, Func<FaqItem, FaqInput> inputFor, DateTime? expectedUpdatedAt, ChangeSource source, bool requireUnpublished, int? restoring,
+            bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    return await SaveAsync(id, inputFor, source, requireUnpublished, restoring, validate, ct);
+                    return await SaveAsync(id, inputFor, expectedUpdatedAt, source, requireUnpublished, restoring, validate, lockRow, summary, claim, ct);
                 }
                 catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
                 {
@@ -171,14 +200,15 @@ namespace altinnendata_api.Features.Faq
         /// records the version. <paramref name="restoring"/> is the version number a restore puts back.
         /// </summary>
         private async Task<ServiceResult<FaqAdminDto>> SaveAsync(
-            int id, Func<FaqItem, FaqInput> inputFor, ChangeSource source, bool requireUnpublished, int? restoring,
-            bool validate, CancellationToken ct)
+            int id, Func<FaqItem, FaqInput> inputFor, DateTime? expectedUpdatedAt, ChangeSource source, bool requireUnpublished, int? restoring,
+            bool validate, bool lockRow, string? summary, Func<CancellationToken, Task<bool>>? claim, CancellationToken ct)
         {
             IReadOnlyList<string> pruned;
             await using (var transaction = await db.Database.BeginTransactionAsync(ct))
             {
-                // A guarded write and a restore decide from the current state, so they hold the row while they read it.
-                if ((requireUnpublished || restoring != null) && db.Database.IsRelational())
+                // A guarded write, a restore and a locked update decide from the current state, so they hold the row
+                // while they read it.
+                if ((requireUnpublished || restoring != null || lockRow || expectedUpdatedAt != null) && db.Database.IsRelational())
                     await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"FaqItems\" WHERE \"Id\" = {id} FOR UPDATE", ct);
 
                 // Read before the item, so a writer that commits after the read is seen by the check below.
@@ -186,6 +216,9 @@ namespace altinnendata_api.Features.Faq
 
                 var item = await db.FaqItems.Include(f => f.Translations).FirstOrDefaultAsync(f => f.Id == id, ct);
                 if (item == null) return ServiceResult<FaqAdminDto>.Missing();
+                // A form opened before another save, such as an approved suggestion, would otherwise undo it.
+                if (expectedUpdatedAt is { } expected && !Timestamps.SameMillisecond(expected, item.UpdatedAt))
+                    return ServiceResult<FaqAdminDto>.Conflicted(ChangedMessage, ChangedCode);
                 if (requireUnpublished && item.IsPublished) return ServiceResult<FaqAdminDto>.Refused();
 
                 var input = inputFor(item);
@@ -219,14 +252,20 @@ namespace altinnendata_api.Features.Faq
                     return ItemChanged();
                 }
 
-                var (action, summary) = restoring is { } number
+                var (action, described) = restoring is { } number
                     ? (ContentActions.Restore, $"Gjenopprettet versjon {number}")
                     : Describe(before, Snapshot(item));
                 await versions.LockAsync(ContentEntityTypes.Faq, item.Id, ct);
                 if (await versions.LatestNumberAsync(ContentEntityTypes.Faq, item.Id, ct) != latest)
                     throw new StaleReadException();
-                pruned = await versions.AddAsync(ContentEntityTypes.Faq, item.Id, action, before, [], source, summary, ct);
+                pruned = await versions.AddAsync(ContentEntityTypes.Faq, item.Id, action, before, [], source, summary ?? described, ct);
                 await db.SaveChangesAsync(ct);
+                if (claim != null && !await claim(ct))
+                {
+                    // Leaving without a commit rolls the item and its version back.
+                    db.ChangeTracker.Clear();
+                    return ItemChanged();
+                }
                 await transaction.CommitAsync(ct);
             }
 
@@ -246,7 +285,7 @@ namespace altinnendata_api.Features.Faq
         }
 
         /// <summary>The item as it is now, in the shape a version stores.</summary>
-        private static FaqSnapshot Snapshot(FaqItem item) => new(
+        internal static FaqSnapshot Snapshot(FaqItem item) => new(
             item.Anchor,
             item.IsPublished,
             item.Translations
@@ -254,7 +293,8 @@ namespace altinnendata_api.Features.Faq
                 .Select(t => new FaqSnapshotTranslation(t.Locale, t.Question, t.Answer))
                 .ToList());
 
-        private static FaqInput ToInput(FaqSnapshot snapshot) => new(
+        /// <summary>The snapshot as a save takes it.</summary>
+        internal static FaqInput ToInput(FaqSnapshot snapshot) => new(
             snapshot.Anchor,
             snapshot.IsPublished,
             snapshot.Translations.Select(t => new FaqTranslationInput(t.Locale, t.Question, t.Answer)).ToList());

@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261220221512_AddBuildSuggestionBaseSnapshot";
+    public override string LastMigrationId => "20261221173407_GeneralizeSuggestions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -974,87 +974,6 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("BuildClassTranslations");
             });
 
-        modelBuilder.Entity("altinnendata_api.Models.BuildSuggestion", b =>
-            {
-                var id = b.Property<int>("Id")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("integer");
-
-                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
-
-                b.Property<string>("BaseSnapshot")
-                    .HasColumnType("jsonb");
-
-                b.Property<DateTime>("BaseUpdatedAt")
-                    .HasColumnType("timestamp with time zone");
-
-                b.Property<string>("ClientName")
-                    .IsRequired()
-                    .HasMaxLength(200)
-                    .HasColumnType("character varying(200)");
-
-                b.Property<DateTime>("CreatedAt")
-                    .HasColumnType("timestamp with time zone");
-
-                b.Property<string>("CreatedByUserId")
-                    .HasMaxLength(450)
-                    .HasColumnType("character varying(450)");
-
-                b.Property<DateTime?>("DecidedAt")
-                    .HasColumnType("timestamp with time zone");
-
-                b.Property<string>("DecidedByUserId")
-                    .HasMaxLength(450)
-                    .HasColumnType("character varying(450)");
-
-                b.Property<string>("OutdatedReason")
-                    .HasMaxLength(500)
-                    .HasColumnType("character varying(500)");
-
-                b.Property<int>("PcBuildId")
-                    .HasColumnType("integer");
-
-                b.Property<string>("Reason")
-                    .IsRequired()
-                    .HasMaxLength(1000)
-                    .HasColumnType("character varying(1000)");
-
-                b.Property<string>("Snapshot")
-                    .IsRequired()
-                    .HasColumnType("jsonb");
-
-                b.Property<string>("Status")
-                    .IsRequired()
-                    .HasMaxLength(16)
-                    .HasColumnType("character varying(16)");
-
-                b.HasKey("Id");
-
-                b.HasIndex("PcBuildId");
-
-                b.HasIndex("Status", "CreatedAt");
-
-                b.HasIndex("Status", "DecidedAt");
-
-                b.ToTable("BuildSuggestions");
-            });
-
-        modelBuilder.Entity("altinnendata_api.Models.BuildSuggestionImage", b =>
-            {
-                b.Property<int>("BuildSuggestionId")
-                    .HasColumnType("integer");
-
-                b.Property<string>("ContentImageId")
-                    .HasMaxLength(32)
-                    .HasColumnType("character varying(32)");
-
-                b.HasKey("BuildSuggestionId", "ContentImageId");
-
-                b.HasIndex("ContentImageId");
-
-                b.ToTable("BuildSuggestionImages");
-            });
-
         modelBuilder.Entity("altinnendata_api.Models.ComponentCategory", b =>
             {
                 var id = b.Property<int>("Id")
@@ -1257,6 +1176,92 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("ComponentPartTranslations");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ContentSuggestion", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("BaseSnapshot")
+                    .HasColumnType("jsonb");
+
+                b.Property<DateTime>("BaseUpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("ClientName")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("CreatedByUserId")
+                    .HasMaxLength(450)
+                    .HasColumnType("character varying(450)");
+
+                b.Property<DateTime?>("DecidedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("DecidedByUserId")
+                    .HasMaxLength(450)
+                    .HasColumnType("character varying(450)");
+
+                b.Property<int>("EntityId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("EntityType")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<string>("OutdatedReason")
+                    .HasMaxLength(500)
+                    .HasColumnType("character varying(500)");
+
+                b.Property<string>("Reason")
+                    .IsRequired()
+                    .HasMaxLength(1000)
+                    .HasColumnType("character varying(1000)");
+
+                b.Property<string>("Snapshot")
+                    .IsRequired()
+                    .HasColumnType("jsonb");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Status", "CreatedAt");
+
+                b.HasIndex("Status", "DecidedAt");
+
+                b.HasIndex("EntityType", "EntityId", "Status");
+
+                b.ToTable("ContentSuggestions");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ContentSuggestionImage", b =>
+            {
+                b.Property<int>("ContentSuggestionId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("ContentImageId")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.HasKey("ContentSuggestionId", "ContentImageId");
+
+                b.HasIndex("ContentImageId");
+
+                b.ToTable("ContentSuggestionImages");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.ContentVersion", b =>
@@ -2413,36 +2418,6 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("BuildClass");
             });
 
-        modelBuilder.Entity("altinnendata_api.Models.BuildSuggestion", b =>
-            {
-                b.HasOne("altinnendata_api.Models.PcBuild", "PcBuild")
-                    .WithMany("Suggestions")
-                    .HasForeignKey("PcBuildId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired();
-
-                b.Navigation("PcBuild");
-            });
-
-        modelBuilder.Entity("altinnendata_api.Models.BuildSuggestionImage", b =>
-            {
-                b.HasOne("altinnendata_api.Models.BuildSuggestion", "BuildSuggestion")
-                    .WithMany("Images")
-                    .HasForeignKey("BuildSuggestionId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired();
-
-                b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "ContentImage")
-                    .WithMany()
-                    .HasForeignKey("ContentImageId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-
-                b.Navigation("BuildSuggestion");
-
-                b.Navigation("ContentImage");
-            });
-
         modelBuilder.Entity("altinnendata_api.Models.ComponentCategoryTranslation", b =>
             {
                 b.HasOne("altinnendata_api.Models.ComponentCategory", "ComponentCategory")
@@ -2492,6 +2467,25 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("ComponentPart");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ContentSuggestionImage", b =>
+            {
+                b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "ContentImage")
+                    .WithMany()
+                    .HasForeignKey("ContentImageId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("altinnendata_api.Models.ContentSuggestion", "ContentSuggestion")
+                    .WithMany("Images")
+                    .HasForeignKey("ContentSuggestionId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("ContentImage");
+
+                b.Navigation("ContentSuggestion");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.ContentVersionImage", b =>
@@ -2681,11 +2675,6 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Translations");
             });
 
-        modelBuilder.Entity("altinnendata_api.Models.BuildSuggestion", b =>
-            {
-                b.Navigation("Images");
-            });
-
         modelBuilder.Entity("altinnendata_api.Models.ComponentCategory", b =>
             {
                 b.Navigation("Translations");
@@ -2699,6 +2688,11 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
         modelBuilder.Entity("altinnendata_api.Models.ComponentPart", b =>
             {
                 b.Navigation("Translations");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.ContentSuggestion", b =>
+            {
+                b.Navigation("Images");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.ContentVersion", b =>
@@ -2716,8 +2710,6 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Components");
 
                 b.Navigation("Images");
-
-                b.Navigation("Suggestions");
 
                 b.Navigation("Translations");
             });

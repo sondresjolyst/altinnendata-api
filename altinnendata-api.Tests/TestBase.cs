@@ -10,6 +10,7 @@ using altinnendata_api.Features.Articles;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Faq;
+using altinnendata_api.Features.Suggestions;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace altinnendata_api.Tests;
@@ -50,6 +51,15 @@ public abstract class TestBase
     /// <summary>The build service on <paramref name="db"/>, as the admin endpoints and the MCP tools get it.</summary>
     protected static BuildService CreateBuildService(ApplicationDbContext db) =>
         new(db, CreateVersionService(db), new CreateBuildValidator());
+
+    /// <summary>The suggestion service on <paramref name="db"/> with every target the app registers.</summary>
+    protected static SuggestionService CreateSuggestionService(ApplicationDbContext db) =>
+        new(db,
+        [
+            new BuildSuggestionTarget(db, CreateBuildService(db)),
+            new ArticleSuggestionTarget(db, CreateArticleService(db)),
+            new FaqSuggestionTarget(db, CreateFaqService(db))
+        ], TimeProvider.System);
 
     /// <summary>A signed in admin with no claims, as the endpoint handlers receive it.</summary>
     protected static ClaimsPrincipal AdminUser { get; } = new(new ClaimsIdentity());

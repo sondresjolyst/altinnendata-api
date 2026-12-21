@@ -231,10 +231,10 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     private const string Published = "This item is published. Unpublish it in admin first, or edit it there.";
 
     private static readonly string[] ReadTools =
-        ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions", "list_build_suggestions"];
+        ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions", "list_suggestions"];
 
     private static readonly string[] WriteTools =
-        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change", "add_manufacturer", "add_catalog_part"];
+        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change", "suggest_article_change", "suggest_faq_change", "add_manufacturer", "add_catalog_part"];
 
     private static readonly string[] CatalogTools = ["add_manufacturer", "add_catalog_part"];
 
@@ -1334,5 +1334,16 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal("abø", ContentReadTools.CutToBytes("abø", 4));
         Assert.Equal("a", ContentReadTools.CutToBytes("a👍🏽", 8));
         Assert.Equal("a👍🏽", ContentReadTools.CutToBytes("a👍🏽", 9));
+    }
+
+    [Fact]
+    public async Task List_suggestions_refuses_an_id_without_a_type()
+    {
+        await using var client = await host.ClientAsync(host.ReadToken);
+
+        var result = await client.CallToolAsync("list_suggestions", new Dictionary<string, object?> { ["id"] = 1 }, cancellationToken: Ct);
+
+        Assert.True(result.IsError);
+        Assert.Equal("Give type together with id.", Text(result));
     }
 }

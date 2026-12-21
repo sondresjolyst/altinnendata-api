@@ -259,6 +259,37 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Update_from_a_form_loaded_before_another_save_is_refused_and_changes_nothing()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = await CreateAsync(db, Item("frakt"));
+        // An approved suggestion or another tab saves after the form was loaded.
+        Assert.IsType<Ok<FaqAdminDto>>(await FaqCommands.Update(created.Id, Item("frakt", true, No("Godkjent?")), CreateFaqService(db), AdminUser, Ct));
+
+        var result = await FaqCommands.Update(created.Id,
+            Item("frakt", true, No("Gammelt skjema?")) with { ExpectedUpdatedAt = created.UpdatedAt }, CreateFaqService(db), AdminUser, Ct);
+
+        var problem = Assert.IsType<ProblemHttpResult>(result);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Equal("faqChanged", problem.ProblemDetails.Extensions["code"]);
+        Assert.Equal("The question was changed by someone else. Reload the page and try again.", problem.ProblemDetails.Detail);
+        Assert.Equal("Godkjent?", Assert.Single(Assert.Single(await AdminAsync(db), f => f.Id == created.Id).Translations).Question);
+    }
+
+    [Fact]
+    public async Task Update_from_a_form_loaded_after_the_last_save_succeeds()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = await CreateAsync(db, Item("frakt"));
+        var saved = Assert.IsType<Ok<FaqAdminDto>>(await FaqCommands.Update(created.Id, Item("frakt", true, No("Andre?")), CreateFaqService(db), AdminUser, Ct)).Value!;
+
+        var result = await FaqCommands.Update(created.Id,
+            Item("frakt", true, No("Tredje?")) with { ExpectedUpdatedAt = saved.UpdatedAt }, CreateFaqService(db), AdminUser, Ct);
+
+        Assert.Equal("Tredje?", Assert.Single(Assert.IsType<Ok<FaqAdminDto>>(result).Value!.Translations).Question);
+    }
+
+    [Fact]
     public async Task Update_to_another_items_anchor_is_a_conflict()
     {
         await using var db = await postgres.NewContextAsync();

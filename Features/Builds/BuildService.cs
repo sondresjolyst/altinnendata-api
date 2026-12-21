@@ -5,6 +5,7 @@ using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.Components;
 using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Helpers;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
@@ -172,13 +173,15 @@ namespace altinnendata_api.Features.Builds
             List<string> imageIds;
             await using (var transaction = await db.Database.BeginTransactionAsync(ct))
             {
+                // An approval locks the row before it claims the suggestion, so the delete takes the row first too.
+                if (db.Database.IsRelational())
+                    await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"PcBuilds\" WHERE \"Id\" = {id} FOR UPDATE", ct);
                 var build = await db.PcBuilds.Include(b => b.Images).FirstOrDefaultAsync(b => b.Id == id, ct);
                 if (build == null) return ServiceResult<bool>.Missing();
 
                 imageIds = build.Images.Select(i => i.ContentImageId).ToList();
-                // The suggestions go with the build through the cascade, so their images are checked too.
-                imageIds.AddRange(await db.BuildSuggestionImages
-                    .Where(i => i.BuildSuggestion!.PcBuildId == id).Select(i => i.ContentImageId).ToListAsync(ct));
+                // The suggestions go with the build, so their images are checked too.
+                imageIds.AddRange(await SuggestionService.DeleteForAsync(db, ContentEntityTypes.Build, id, ct));
                 db.PcBuilds.Remove(build);
                 try
                 {
@@ -265,7 +268,7 @@ namespace altinnendata_api.Features.Builds
                 // First, so a form opened before a checkout held the build is told about the hold.
                 if (rule == BuildWriteRule.NotHeld && build.HeldByOrderId != null) return ServiceResult<BuildAdminDto>.Failed(HeldMessage);
                 // A form opened before a checkout held the build would otherwise clear the hold and allow a second sale.
-                if (expectedUpdatedAt is { } expected && !SameMillisecond(expected, build.UpdatedAt)) return BuildChanged();
+                if (expectedUpdatedAt is { } expected && !Timestamps.SameMillisecond(expected, build.UpdatedAt)) return BuildChanged();
                 if (rule == BuildWriteRule.DraftOnly && !await IsMcpDraftAsync(db, build, ct)) return ServiceResult<BuildAdminDto>.Refused();
 
                 var input = inputFor(build);
@@ -446,12 +449,6 @@ namespace altinnendata_api.Features.Builds
 
         private static bool SameJson<T>(T a, T b) =>
             JsonSerializer.Serialize(a, ContentVersionService.SnapshotOptions) == JsonSerializer.Serialize(b, ContentVersionService.SnapshotOptions);
-
-        /// <summary>Compared to the millisecond, because a browser keeps a date no finer than that.</summary>
-        internal static bool SameMillisecond(DateTime a, DateTime b) => Milliseconds(a) == Milliseconds(b);
-
-        private static long Milliseconds(DateTime value) =>
-            (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value).Ticks / TimeSpan.TicksPerMillisecond;
 
         private Task<PcBuild?> LoadAsync(int id, CancellationToken ct) =>
             BuildQueries.FindWithGraphAsync(db, b => b.Id == id, ct);

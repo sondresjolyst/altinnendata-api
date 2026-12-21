@@ -140,7 +140,7 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
 
     [Theory]
     [MemberData(nameof(SuggestionRoutes))]
-    public async Task SignedOut_BuildSuggestionRoutes_Answer401(string method, string path)
+    public async Task SignedOut_SuggestionRoutes_Answer401(string method, string path)
     {
         var client = _factory.CreateClient();
 
@@ -151,7 +151,7 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
 
     [Theory]
     [MemberData(nameof(SuggestionRoutes))]
-    public async Task NonAdmin_BuildSuggestionRoutes_Answer403(string method, string path)
+    public async Task NonAdmin_SuggestionRoutes_Answer403(string method, string path)
     {
         var client = await SignedInNonAdminAsync();
 
@@ -161,12 +161,12 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
     }
 
     [Fact]
-    public void BuildSuggestionEndpoints_RequireAdmin()
+    public void SuggestionEndpoints_RequireAdmin()
     {
         var endpoints = _factory.Services.GetServices<EndpointDataSource>()
             .SelectMany(s => s.Endpoints)
             .OfType<RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/admin/build-suggestions", StringComparison.Ordinal) == true)
+            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/admin/suggestions", StringComparison.Ordinal) == true)
             .ToList();
         Assert.Equal(5, endpoints.Count);
 
@@ -179,11 +179,11 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
 
     public static TheoryData<string, string> SuggestionRoutes => new()
     {
-        { "GET", "/api/admin/build-suggestions?status=pending" },
-        { "GET", "/api/admin/build-suggestions/count" },
-        { "GET", "/api/admin/build-suggestions/1" },
-        { "POST", "/api/admin/build-suggestions/1/approve" },
-        { "POST", "/api/admin/build-suggestions/1/reject" },
+        { "GET", "/api/admin/suggestions?status=pending&type=build" },
+        { "GET", "/api/admin/suggestions/count" },
+        { "GET", "/api/admin/suggestions/1" },
+        { "POST", "/api/admin/suggestions/1/approve" },
+        { "POST", "/api/admin/suggestions/1/reject" },
     };
 
     /// <summary>A client signed in as a user without the admin role.</summary>
