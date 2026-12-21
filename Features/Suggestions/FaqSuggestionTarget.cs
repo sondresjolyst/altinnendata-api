@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using altinnendata_api.Constants;
-using altinnendata_api.Features.Builds;
+using altinnendata_api.Helpers;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Faq;
 using altinnendata_api.Models;
@@ -112,7 +112,7 @@ namespace altinnendata_api.Features.Suggestions
         /// </summary>
         private static bool IsOutdated(ContentSuggestion suggestion, FaqSnapshot? baseline, FaqSnapshot proposed, FaqItem item) =>
             baseline == null
-                ? !BuildService.SameMillisecond(suggestion.BaseUpdatedAt, item.UpdatedAt)
+                ? !Timestamps.SameMillisecond(suggestion.BaseUpdatedAt, item.UpdatedAt)
                 : FaqSnapshotFields.Outdated(baseline, proposed, FaqService.Snapshot(item));
 
         /// <summary><paramref name="current"/> with the fields the suggestion changes. Without a base, every field.</summary>

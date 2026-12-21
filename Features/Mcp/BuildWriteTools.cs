@@ -10,6 +10,7 @@ using altinnendata_api.Constants;
 using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Suggestions;
+using altinnendata_api.Helpers;
 using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Mcp
@@ -160,7 +161,7 @@ namespace altinnendata_api.Features.Mcp
             if (current == null) return ToolResults.Error(NotFound(id));
             if (current.HeldByOrderId != null) return ToolResults.Error(BuildService.HeldMessage);
             if (await BuildService.IsMcpDraftAsync(db, current, ct)) return ToolResults.Error(DraftSuggestionMessage);
-            if (!BuildService.SameMillisecond(updatedAt.Value, current.UpdatedAt)) return ToolResults.Error(ToolErrors.Changed);
+            if (!Timestamps.SameMillisecond(updatedAt.Value, current.UpdatedAt)) return ToolResults.Error(ToolErrors.Changed);
             // Checked before any download. Suggestions that can no longer be approved do not count.
             if (await suggestions.CountPendingAsync(ContentEntityTypes.Build, id, ct) >= SuggestionService.MaxPendingPerItem)
                 return ToolResults.Error(TooManySuggestions);

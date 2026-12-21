@@ -1,8 +1,8 @@
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using SjolystInnovation.AppKit.Auth;
-using altinnendata_api.Features.Builds;
 using altinnendata_api.Features.ContentVersions;
+using altinnendata_api.Helpers;
 using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Suggestions
@@ -174,7 +174,7 @@ namespace altinnendata_api.Features.Suggestions
                 if (now == null) reason = ContentSuggestionOutdatedReason.Changed;
                 else if (now.IsHeld) reason = ContentSuggestionOutdatedReason.Held;
                 else if (s.BaseSnapshot == null)
-                    reason = BuildService.SameMillisecond(s.BaseUpdatedAt, now.UpdatedAt) ? null : ContentSuggestionOutdatedReason.Changed;
+                    reason = Timestamps.SameMillisecond(s.BaseUpdatedAt, now.UpdatedAt) ? null : ContentSuggestionOutdatedReason.Changed;
                 else reason = target.Outdated(s.BaseSnapshot, s.Snapshot, now);
                 if (reason != null) await DecideAsync(s.Id, ContentSuggestionStatus.Outdated, reason, null, ct);
             }
@@ -194,7 +194,7 @@ namespace altinnendata_api.Features.Suggestions
             var target = Target(entityType) ?? throw new ArgumentException($"No suggestion target for {entityType}.", nameof(entityType));
             var current = await target.LoadAsync(entityId, ct);
             if (current == null) return new SuggestionCreateResult(SuggestionCreateOutcome.NotFound);
-            if (!BuildService.SameMillisecond(baseUpdatedAt, current.UpdatedAt))
+            if (!Timestamps.SameMillisecond(baseUpdatedAt, current.UpdatedAt))
                 return new SuggestionCreateResult(SuggestionCreateOutcome.Changed);
             if (await CountPendingAsync(entityType, entityId, ct) >= MaxPendingPerItem)
                 return new SuggestionCreateResult(SuggestionCreateOutcome.TooMany);

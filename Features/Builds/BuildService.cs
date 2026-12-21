@@ -265,7 +265,7 @@ namespace altinnendata_api.Features.Builds
                 // First, so a form opened before a checkout held the build is told about the hold.
                 if (rule == BuildWriteRule.NotHeld && build.HeldByOrderId != null) return ServiceResult<BuildAdminDto>.Failed(HeldMessage);
                 // A form opened before a checkout held the build would otherwise clear the hold and allow a second sale.
-                if (expectedUpdatedAt is { } expected && !SameMillisecond(expected, build.UpdatedAt)) return BuildChanged();
+                if (expectedUpdatedAt is { } expected && !Timestamps.SameMillisecond(expected, build.UpdatedAt)) return BuildChanged();
                 if (rule == BuildWriteRule.DraftOnly && !await IsMcpDraftAsync(db, build, ct)) return ServiceResult<BuildAdminDto>.Refused();
 
                 var input = inputFor(build);
@@ -446,12 +446,6 @@ namespace altinnendata_api.Features.Builds
 
         private static bool SameJson<T>(T a, T b) =>
             JsonSerializer.Serialize(a, ContentVersionService.SnapshotOptions) == JsonSerializer.Serialize(b, ContentVersionService.SnapshotOptions);
-
-        /// <summary>Compared to the millisecond, because a browser keeps a date no finer than that.</summary>
-        internal static bool SameMillisecond(DateTime a, DateTime b) => Milliseconds(a) == Milliseconds(b);
-
-        private static long Milliseconds(DateTime value) =>
-            (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value).Ticks / TimeSpan.TicksPerMillisecond;
 
         private Task<PcBuild?> LoadAsync(int id, CancellationToken ct) =>
             BuildQueries.FindWithGraphAsync(db, b => b.Id == id, ct);

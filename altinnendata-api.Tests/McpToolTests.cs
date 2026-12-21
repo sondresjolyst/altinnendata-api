@@ -234,7 +234,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         ["list_articles", "get_article", "list_faq", "list_builds", "get_build", "list_catalog", "list_conditions", "list_suggestions"];
 
     private static readonly string[] WriteTools =
-        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change", "add_manufacturer", "add_catalog_part"];
+        ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change", "suggest_article_change", "suggest_faq_change", "add_manufacturer", "add_catalog_part"];
 
     private static readonly string[] CatalogTools = ["add_manufacturer", "add_catalog_part"];
 

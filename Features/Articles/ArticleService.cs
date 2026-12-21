@@ -356,7 +356,7 @@ namespace altinnendata_api.Features.Articles
             snapshot.Translations.Select(t => new ArticleTranslationInput(t.Locale, t.Title, t.Summary, t.Sections)).ToList());
 
         /// <summary>The images a snapshot uses, worked out the same way as for a save.</summary>
-        private static List<string> ImageIds(ArticleSnapshot snapshot)
+        internal static List<string> ImageIds(ArticleSnapshot snapshot)
         {
             var input = ToInput(snapshot);
             return ImageIds(input, ParseSections(input));

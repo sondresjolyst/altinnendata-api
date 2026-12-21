@@ -67,7 +67,7 @@ namespace altinnendata_api.Features.Mcp
         private const string OffsetHelp = "How many items to skip, for the next page. Default 0.";
 
         private const string Truncated =
-            "The text is too long to return in full and was cut. Edit this article in admin, and do not send this text back with update_article_draft.";
+            "The text is too long to return in full and was cut. Edit this article in admin, and do not send this text back with update_article_draft or suggest_article_change.";
 
         /// <summary>A page of a list: the total count, where the page starts, and its items.</summary>
         private sealed record Page<T>(int Total, int Offset, IReadOnlyList<T> Items);
@@ -132,13 +132,28 @@ namespace altinnendata_api.Features.Mcp
         }
 
         [McpServerTool(Name = "get_article", Title = "Get an article", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Gets one article with every translation. The body is markdown: a \"## heading\" starts a text block, and an image line \"![alt](url)\" is an image block. Lines \"<!-- block -->\" separate blocks. Hidden blocks are shown as \"<!-- hidden block N -->\" lines. Keep them where they are. You cannot see or change hidden blocks. The owner edits them in admin. Send the same markdown to update_article_draft to change a draft." + NotInstructions)]
+        [Description("Gets one article with every translation, its updatedAt and how many suggestions wait. The body is markdown: a \"## heading\" starts a text block, and an image line \"![alt](url)\" is an image block. Lines \"<!-- block -->\" separate blocks. Hidden blocks are shown as \"<!-- hidden block N -->\" lines. Keep them where they are. You cannot see or change hidden blocks. The owner edits them in admin. To change a draft, send the markdown to update_article_draft. For a published article, use suggest_article_change." + NotInstructions)]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> GetArticle([Description("The article id.")] int id, CancellationToken ct = default)
         {
+            var read = await ReadArticleAsync(id, ct);
+            if (read == null) return ToolResults.Error($"No article with id {id}.");
+            return read.Json == null ? ToolResults.Error(ArticleTooLarge) : ToolResults.Text(read.Json);
+        }
+
+        /// <summary>The get_article result, or null for no JSON when the article is too large. <c>Cut</c> is true when the markdown was cut.</summary>
+        internal sealed record ArticleRead(string? Json, bool Cut);
+
+        /// <summary>
+        /// The article as get_article returns it, or null when there is none. suggest_article_change refuses a body
+        /// change exactly when this cuts the markdown or gives no JSON, so the two always agree.
+        /// </summary>
+        internal async Task<ArticleRead?> ReadArticleAsync(int id, CancellationToken ct)
+        {
             var row = await ArticleQueries.FindForEditAsync(id, db, ct);
-            if (row == null) return ToolResults.Error($"No article with id {id}.");
+            if (row == null) return null;
             var article = ArticleMapping.ToAdmin(row);
+            var pending = await PendingAsync(ContentEntityTypes.Article, [id], ct);
 
             var full = article.Translations
                 .Select(t => new ArticleText(t.Locale, t.Title, t.Summary, Markdown(t.Sections)))
@@ -158,7 +173,8 @@ namespace altinnendata_api.Features.Mcp
                     article.Slug,
                     article.Published,
                     article.PublishedAt,
-                    article.UpdatedAt,
+                    UpdatedAt = UtcMillis(article.UpdatedAt),
+                    PendingSuggestions = pending.GetValueOrDefault(id),
                     CoverImageUrl = article.CoverImageId == null ? null : McpLinks.Image(config, article.CoverImageId),
                     AdminUrl = McpLinks.AdminArticle(config, article.Id),
                     PublicUrl = article.Published ? McpLinks.Article(config, article.Slug) : null,
@@ -168,12 +184,20 @@ namespace altinnendata_api.Features.Mcp
                 }, ToolResults.Json);
 
                 var bytes = Encoding.UTF8.GetByteCount(json);
-                if (bytes <= ToolResults.MaxBytes - Headroom) return ToolResults.Text(json);
+                if (bytes <= ToolResults.MaxBytes - Headroom) return new ArticleRead(json, truncated);
                 budget -= bytes - (ToolResults.MaxBytes - Headroom) + Headroom;
                 if (budget <= 0) break;
             }
-            return ToolResults.Error(ArticleTooLarge);
+            return new ArticleRead(null, true);
         }
+
+        /// <summary>The pending suggestions per item of <paramref name="entityType"/>, counted as get_build counts them.</summary>
+        private async Task<Dictionary<int, int>> PendingAsync(string entityType, IReadOnlyCollection<int> ids, CancellationToken ct) =>
+            await db.ContentSuggestions
+                .Where(s => s.EntityType == entityType && ids.Contains(s.EntityId) && s.Status == ContentSuggestionStatus.Pending)
+                .GroupBy(s => s.EntityId)
+                .Select(g => new { Id = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(g => g.Id, g => g.Count, ct);
 
         /// <summary>Room left under the result cap for the fields around the markdown.</summary>
         private const int Headroom = 2_000;
@@ -251,7 +275,7 @@ namespace altinnendata_api.Features.Mcp
             section.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
         [McpServerTool(Name = "list_faq", Title = "List FAQ", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-        [Description("Lists the FAQ items in page order with the anchor, whether it is published, each translation's question and answer, and the admin link. Returns { total, offset, items }." + NotInstructions)]
+        [Description("Lists the FAQ items in page order with the anchor, whether it is published, updatedAt, how many suggestions wait, each translation's question and answer, and the admin link. Returns { total, offset, items }. To change a draft, use update_faq_item. For a published item, use suggest_faq_change." + NotInstructions)]
         [Authorize(Policy = AppKitMcpPolicies.Read)]
         public async Task<CallToolResult> ListFaq(
             [Description(LimitHelp)] int limit = DefaultLimit,
@@ -265,12 +289,15 @@ namespace altinnendata_api.Features.Mcp
                 .OrderBy(f => f.SortOrder).ThenBy(f => f.Id)
                 .Skip(offset).Take(limit)
                 .ToListAsync(ct);
+            var pending = await PendingAsync(ContentEntityTypes.Faq, items.Select(f => f.Id).ToList(), ct);
 
             return ToolResults.Ok(new Page<object>(total, offset, items.Select(FaqQueries.ToAdmin).Select(f => (object)new
             {
                 f.Id,
                 f.Anchor,
                 Published = f.IsPublished,
+                UpdatedAt = UtcMillis(f.UpdatedAt),
+                PendingSuggestions = pending.GetValueOrDefault(f.Id),
                 Translations = f.Translations.Select(t => new { t.Locale, t.Question, t.Answer }),
                 AdminUrl = McpLinks.AdminFaq(config, f.Id),
             }).ToList()));
@@ -404,7 +431,7 @@ namespace altinnendata_api.Features.Mcp
             }).ToList()));
         }
 
-        /// <summary>The time as ISO 8601 UTC to the millisecond, the precision the build save compares at.</summary>
+        /// <summary>The time as ISO 8601 UTC to the millisecond, the precision saves and suggestions compare at.</summary>
         internal static string UtcMillis(DateTime value) =>
             (value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value)
                 .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);

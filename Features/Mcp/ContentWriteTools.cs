@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
+using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol.Protocol;
@@ -9,15 +10,17 @@ using altinnendata_api.Constants;
 using altinnendata_api.Features.Articles;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Faq;
+using altinnendata_api.Features.Suggestions;
 using altinnendata_api.Helpers;
 using altinnendata_api.Models;
 
 namespace altinnendata_api.Features.Mcp
 {
     /// <summary>
-    /// Write tools for an AI assistant. They create drafts and change drafts, nothing else. Every write goes through
-    /// the article and FAQ services with an MCP change source, so it lands unpublished and is recorded in the history.
-    /// A published item is refused. The owner reviews and publishes in admin.
+    /// Write tools for an AI assistant. They create drafts and change drafts. Every write goes through the article and
+    /// FAQ services with an MCP change source, so it lands unpublished and is recorded in the history. A published item
+    /// is refused, and a change to it is stored as a suggestion instead (SuggestionWriteTools.cs). The owner reviews and
+    /// publishes in admin.
     /// An update merges with the item as it is inside the save, after the row lock, so an admin change committed in
     /// the meantime is kept. Hidden blocks are opaque to the assistant: get_article shows a placeholder line in their
     /// place, and an update puts each hidden block back unchanged, so the assistant can never read, change, remove or
@@ -31,6 +34,9 @@ namespace altinnendata_api.Features.Mcp
         McpCaller caller,
         ApplicationDbContext db,
         IConfiguration config,
+        SuggestionService suggestions,
+        IValidator<ArticleInput> articleValidator,
+        IValidator<FaqInput> faqValidator,
         ILogger<ContentWriteTools> logger)
     {
         /// <summary>The most images one call downloads. Images already on the site do not count.</summary>
@@ -363,17 +369,21 @@ namespace altinnendata_api.Features.Mcp
         /// <summary>
         /// The sections of one locale. <see cref="KeptHidden"/> are hidden blocks whose placeholder was missing, so they
         /// were added at the end. <see cref="Ignored"/> are placeholders that named no hidden block.
+        /// <see cref="HiddenImagesLeftOut"/> are image lines left out because the image is only in a hidden block.
         /// </summary>
-        private sealed record MergedSections(JsonElement Json, List<string> Kinds, List<int> KeptHidden, List<int> Ignored);
+        private sealed record MergedSections(
+            JsonElement Json, List<string> Kinds, List<int> KeptHidden, List<int> Ignored, List<string> HiddenImagesLeftOut);
 
         /// <summary>
         /// The editor's sections for the blocks. Hidden blocks are opaque: a placeholder puts the stored hidden block
         /// back unchanged at its place, and a hidden block without a placeholder is added unchanged at the end, so the
         /// assistant can neither change, remove nor show one. A visible image already in <paramref name="existing"/>
         /// keeps its caption, text and layout. An image found only among the hidden blocks stays hidden. An image that
-        /// could not be added is left out, so it never shows as text.
+        /// could not be added is left out, so it never shows as text. With <paramref name="newHiddenImages"/> false, an
+        /// image line whose image is only in a hidden block is left out too, so no new hidden block is made at all.
         /// </summary>
-        private MergedSections Sections(IReadOnlyList<MarkdownBlock> markdown, ImageState state, JsonElement? existing)
+        private MergedSections Sections(
+            IReadOnlyList<MarkdownBlock> markdown, ImageState state, JsonElement? existing, bool newHiddenImages = true)
         {
             var old = existing is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray().ToList() : [];
             var hidden = Enumerable.Range(0, old.Count)
@@ -382,6 +392,7 @@ namespace altinnendata_api.Features.Mcp
             var placed = new HashSet<int>();
             var usedImages = new HashSet<int>();
             var ignored = new List<int>();
+            var hiddenImagesLeftOut = new List<string>();
 
             var sections = new List<object>();
             var kinds = new List<string>();
@@ -442,6 +453,12 @@ namespace altinnendata_api.Features.Mcp
                             Visible(old[i!.Value]) && !usedImages.Contains(i.Value)
                             && Str(old[i.Value], "type") == "image" && Str(old[i.Value], "imageId") == imageId);
                         var hiddenOnly = match == null && hidden.Any(i => Str(old[i], "type") == "image" && Str(old[i], "imageId") == imageId);
+                        if (hiddenOnly && !newHiddenImages)
+                        {
+                            hiddenImagesLeftOut.Add(image.Url);
+                            afterFailedImage = true;
+                            break;
+                        }
                         var from = match ?? (hiddenOnly ? hidden.First(i => Str(old[i], "type") == "image" && Str(old[i], "imageId") == imageId) : null);
                         if (match != null) usedImages.Add(match.Value);
 
@@ -467,7 +484,7 @@ namespace altinnendata_api.Features.Mcp
             var kept = hidden.Where(i => !placed.Contains(i)).ToList();
             foreach (var i in kept) Add(old[i], Str(old[i], "type") ?? "");
 
-            return new MergedSections(JsonSerializer.SerializeToElement(sections), kinds, kept, ignored);
+            return new MergedSections(JsonSerializer.SerializeToElement(sections), kinds, kept, ignored, hiddenImagesLeftOut);
         }
 
         private static string NewId() => Guid.NewGuid().ToString("N");
