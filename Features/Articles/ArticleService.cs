@@ -159,6 +159,9 @@ namespace altinnendata_api.Features.Articles
             List<string> imageIds;
             await using (var transaction = await db.Database.BeginTransactionAsync(ct))
             {
+                // An approval locks the row before it claims the suggestion, so the delete takes the row first too.
+                if (db.Database.IsRelational())
+                    await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Articles\" WHERE \"Id\" = {id} FOR UPDATE", ct);
                 var article = await db.Articles.Include(a => a.Images).FirstOrDefaultAsync(a => a.Id == id, ct);
                 if (article == null) return ServiceResult<bool>.Missing();
 

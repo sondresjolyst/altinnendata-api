@@ -553,13 +553,32 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         var image = await NewImageAsync(db);
         var created = await CreateAsync(db, Draft(No(sections: Sections(image))));
         await using var other = postgres.NewContextOn(db);
-        await using var racing = RaceBeforeFirstSave.On(db, async () =>
-            Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, CreateArticleService(other), AdminUser, Ct)));
+        // The delete locks the article row first, so the other delete runs just before that lock.
+        await using var racing = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(db.Database.GetConnectionString())
+            .AddInterceptors(new RaceBeforeRowLock(async () =>
+                Assert.IsType<NoContent>(await ArticleCommands.Delete(created.Id, CreateArticleService(other), AdminUser, Ct))))
+            .Options);
 
         var result = await ArticleCommands.Delete(created.Id, CreateArticleService(racing), AdminUser, Ct);
 
         Assert.IsType<NotFound>(result);
         Assert.False(await db.Articles.AnyAsync(a => a.Id == created.Id, Ct));
+    }
+
+    /// <summary>Runs <paramref name="race"/> to the end just before the first row lock of the context goes to the database.</summary>
+    private sealed class RaceBeforeRowLock(Func<Task> race) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _ran;
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FOR UPDATE", StringComparison.Ordinal) && Interlocked.Exchange(ref _ran, 1) == 0)
+                await race();
+            return result;
+        }
     }
 
     /// <summary>Runs <paramref name="race"/> to the end just before the first save of the context goes to the database.</summary>

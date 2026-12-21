@@ -130,6 +130,9 @@ namespace altinnendata_api.Features.Faq
             IReadOnlyList<string> imageIds;
             await using (var transaction = await db.Database.BeginTransactionAsync(ct))
             {
+                // An approval locks the row before it claims the suggestion, so the delete takes the row first too.
+                if (db.Database.IsRelational())
+                    await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"FaqItems\" WHERE \"Id\" = {id} FOR UPDATE", ct);
                 var item = await db.FaqItems.FirstOrDefaultAsync(f => f.Id == id, ct);
                 if (item == null) return ServiceResult<bool>.Missing();
 

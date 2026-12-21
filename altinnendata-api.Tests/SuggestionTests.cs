@@ -1133,4 +1133,50 @@ public class SuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.False(await read.ContentSuggestions.AnyAsync(s => s.EntityType == ContentEntityTypes.Faq && s.EntityId == faq.Id, Ct));
         Assert.True(await read.ContentSuggestions.AnyAsync(s => s.Id == kept, Ct));
     }
+
+    [Fact]
+    public async Task A_delete_while_an_approval_holds_the_article_waits_and_both_finish()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Ny tittel" }));
+        await using var deleting = postgres.NewContextOn(db);
+        Task<ServiceResult<bool>>? delete = null;
+        // The approval has locked the article and written its version, but not yet claimed the suggestion. The delete
+        // starts now and the approval goes on once the delete is waiting for a lock.
+        await using var approving = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(db.Database.GetConnectionString())
+            .AddInterceptors(new AfterQueryContaining("INSERT INTO \"ContentVersions\"", async () =>
+            {
+                delete = CreateArticleService(deleting).DeleteAsync(article.Id, Admin, Ct);
+                await WaitForALockWaitAsync(db);
+            }))
+            .Options);
+
+        var approved = await SuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
+        var deleted = await delete!;
+
+        // The approval commits first. Its answer is 200, or 404 when the delete removed the suggestion before the
+        // answer was read back.
+        Assert.Contains(StatusOf(approved), new[] { StatusCodes.Status200OK, StatusCodes.Status404NotFound });
+        Assert.True(deleted.Succeeded);
+        await using var read = postgres.NewContextOn(db);
+        Assert.False(await read.Articles.AnyAsync(a => a.Id == article.Id, Ct));
+        Assert.False(await read.ContentSuggestions.AnyAsync(s => s.Id == id, Ct));
+    }
+
+    /// <summary>Waits until another session of the test database is waiting for a lock.</summary>
+    private async Task WaitForALockWaitAsync(ApplicationDbContext db)
+    {
+        await using var watch = postgres.NewContextOn(db);
+        for (var i = 0; i < 200; i++)
+        {
+            var waiting = await watch.Database.SqlQuery<int>(
+                    $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .SingleAsync(Ct);
+            if (waiting > 0) return;
+            await Task.Delay(50, Ct);
+        }
+        throw new TimeoutException("No session waited for a lock.");
+    }
 }
