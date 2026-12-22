@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.26.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.25.0...v1.26.0) (2026-12-22)
+
+
+### Features
+
+* **shop:** charge VAT while VAT registered ([#234](https://github.com/sondresjolyst/altinnendata-api/issues/234)) ([5166f84](https://github.com/sondresjolyst/altinnendata-api/commit/5166f84adbc22f253c0109cbc1091f0a2f8759cb))
+
 ## [1.25.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.24.0...v1.25.0) (2026-12-21)
 
 
