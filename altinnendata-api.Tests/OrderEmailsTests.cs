@@ -104,6 +104,86 @@ public class OrderEmailsTests : TestBase
         Assert.Contains("Org.nr. 938 433 240 MVA Foretaksregisteret", msg.HtmlBody);
     }
 
+    private static Order WithVat(Order o)
+    {
+        o.VatRateBasisPoints = 2500;
+        return o;
+    }
+
+    [Theory]
+    [InlineData("no", "<tr><td>Herav MVA 25 %</td><td align=\"right\">2 637,80 kr</td></tr>")]
+    [InlineData("en", "<tr><td>Of which VAT 25%</td><td align=\"right\">2,637.80 kr</td></tr>")]
+    public void BuyerConfirmation_WithVat_ShowsTheVatUnderTheTotal(string locale, string row)
+    {
+        var body = OrderEmails.BuyerConfirmation(WithVat(NewOrder(locale)), Seller(vatRegistered: true), Config()).HtmlBody;
+
+        Assert.Contains(row, body);
+        var total = body.IndexOf(locale == "no" ? "Totalt" : "Total</strong>", StringComparison.Ordinal);
+        Assert.True(total >= 0 && total < body.IndexOf(row, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("no")]
+    [InlineData("en")]
+    public void BuyerConfirmation_WithoutVat_ShowsNoVatLine(string locale)
+    {
+        var body = OrderEmails.BuyerConfirmation(NewOrder(locale), Seller(), Config()).HtmlBody;
+
+        Assert.DoesNotContain("Herav MVA", body);
+        Assert.DoesNotContain("Of which VAT", body);
+    }
+
+    [Fact]
+    public void OwnerFacts_WithVat_ShowTheVatUnderTheTotal_AndWithoutVatShowNone()
+    {
+        var s = new AppSettings { ContactRecipientEmail = "shop@altinnendata.no" };
+
+        var with = OrderEmails.OwnerNewOrder(WithVat(NewOrder()), s, Config()).HtmlBody;
+        var without = OrderEmails.OwnerNewOrder(NewOrder(), s, Config()).HtmlBody;
+
+        Assert.Contains("<p><strong>Totalt:</strong> 13 189,00 kr</p><p><strong>Herav MVA 25 %:</strong> 2 637,80 kr</p>", with);
+        Assert.DoesNotContain("MVA", without);
+    }
+
+    [Theory]
+    [InlineData("no", 1_318_900, "<p>Herav MVA 25 %: 2 637,80 kr</p>")]
+    [InlineData("en", 1_318_900, "<p>Of which VAT 25%: 2,637.80 kr</p>")]
+    [InlineData("no", 300_001, "<p>Herav MVA 25 %: 600,00 kr</p>")]
+    [InlineData("en", 12_345, "<p>Of which VAT 25%: 24.69 kr</p>")]
+    public void RefundEmail_WithVat_ShowsTheVatOfTheAmountRefunded(string locale, int amount, string line)
+    {
+        var order = WithVat(NewOrder(locale));
+        var body = OrderEmails.BuyerRefunded(Refunded(order, refunded: amount), amount, new AppSettings()).HtmlBody;
+
+        Assert.Contains(line, body);
+    }
+
+    [Fact]
+    public void RefundEmail_ForTheWholeOrder_ShowsTheOrderVat_TheSumOfTheLineVat()
+    {
+        var order = WithVat(NewOrder());
+        order.BuildPriceInOre = 1_299_002;
+        order.DeliveryPriceInOre = 19_902;
+        order.TotalInOre = 1_318_904;
+        Assert.Equal(263_780, Vat.Of(order));
+        Assert.Equal(263_781, Vat.PartOf(1_318_904, 2500));
+
+        var body = OrderEmails.BuyerRefunded(Refunded(order), 1_318_904, new AppSettings()).HtmlBody;
+
+        Assert.Contains("<p>Herav MVA 25 %: 2 637,80 kr</p>", body);
+    }
+
+    [Theory]
+    [InlineData("no")]
+    [InlineData("en")]
+    public void RefundEmail_WithoutVat_ShowsNoVatLine(string locale)
+    {
+        var body = OrderEmails.BuyerRefunded(Refunded(NewOrder(locale)), 1_318_900, new AppSettings()).HtmlBody;
+
+        Assert.DoesNotContain("Herav MVA", body);
+        Assert.DoesNotContain("Of which VAT", body);
+    }
+
     public static TheoryData<DeliveryMethod> DeliveryMethods() => new() { DeliveryMethod.Shipping, DeliveryMethod.Pickup };
 
     [Theory]

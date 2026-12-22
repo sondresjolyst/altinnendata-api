@@ -27,12 +27,15 @@ namespace altinnendata_api.Features.Shop
         DateTime? ConfirmationSentAt,
         DateTime TermsAcceptedAt,
         string? TermsVersion,
-        DateTime? CapturedAt)
+        DateTime? CapturedAt,
+        int VatRateBasisPoints,
+        int VatInOre)
     {
         public static AdminOrderSummaryDto From(Order o) =>
             new(o.Id, o.Reference, o.Status.ToString(), o.BuyerName, o.BuildTitle, o.PcBuildId, o.DeliveryMethod.ToString(),
                 o.TotalInOre, o.CapturedInOre, o.RefundedInOre, o.IsTest, o.CaptureGuaranteedUntil, o.InvoiceNumber, o.CreatedAt,
-                o.ShippedAt, o.ShippingNote, o.ConfirmationSentAt, o.TermsAcceptedAt, o.TermsVersion, o.CapturedAt);
+                o.ShippedAt, o.ShippingNote, o.ConfirmationSentAt, o.TermsAcceptedAt, o.TermsVersion, o.CapturedAt,
+                o.VatRateBasisPoints, Vat.Of(o));
     }
 
     public record AdminOrderDto(
@@ -82,7 +85,11 @@ namespace altinnendata_api.Features.Shop
         DateTime? PaymentLinkSentAt,
         DateTime? PaymentLinkExpiresAt,
         string? PaymentLinkBlockedReason,
-        IReadOnlyList<VippsReferenceDto> VippsReferences)
+        IReadOnlyList<VippsReferenceDto> VippsReferences,
+        int VatRateBasisPoints,
+        int BuildVatInOre,
+        int DeliveryVatInOre,
+        int VatInOre)
     {
         /// <summary>
         /// The order as the admin pages show it, with its refunds, oldest first, and where it is delivered. Every
@@ -130,7 +137,8 @@ namespace altinnendata_api.Features.Shop
                 o.TermsVersion, o.TermsAcceptedIp, o.ConfirmationSentAt, o.ShippedAt, o.ShippingNote,
                 refunds, o.ShippedAt, DeliveryPlaceOf(o, seller),
                 o.ReservationEndedAt, holdsBuild, ReleaseBuildBlockedReasonOf(o, holdsBuild),
-                o.PaymentLinkSentAt, o.PaymentLinkExpiresAt, PaymentLink.BlockedReasonOf(o, holdsBuild), payments);
+                o.PaymentLinkSentAt, o.PaymentLinkExpiresAt, PaymentLink.BlockedReasonOf(o, holdsBuild), payments,
+                o.VatRateBasisPoints, Vat.BuildOf(o), Vat.DeliveryOf(o), Vat.Of(o));
     }
 
     /// <summary>One Vipps payment of the order: its reference, the last Vipps state seen for it and when it was started.</summary>

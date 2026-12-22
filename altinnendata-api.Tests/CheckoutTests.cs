@@ -182,7 +182,41 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(1_299_000, line.UnitPriceInOre);
         Assert.Equal(1, line.Quantity);
         Assert.Equal(0, line.TaxRateBasisPoints);
+        Assert.Equal(0, order.VatRateBasisPoints);
         Assert.Equal("https://www.altinnendata.no/en/shop/return?token=" + ok.Value.Token, request.ReturnUrl);
+    }
+
+    private static async Task SetVatRegisteredAsync(ApplicationDbContext db, bool registered)
+    {
+        db.AppSettings.Add(new Models.Admin.AppSettings { Id = 1, VatRegistered = registered });
+        await db.SaveChangesAsync(Ct);
+    }
+
+    private static void EnableShipping(List<DeliveryOption> options)
+    {
+        var shipping = options.Single(o => o.Method == DeliveryMethod.Shipping);
+        shipping.Enabled = true;
+        shipping.PriceNok = 199;
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 2500)]
+    public async Task Checkout_SetsTheVatRateOnTheOrderAndEveryReceiptLine_FromVatRegistration(bool registered, int rate)
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SetVatRegisteredAsync(db, registered);
+        await SeedAsync(db, editDelivery: EnableShipping);
+        var captured = new List<VippsCreatePaymentRequest>();
+
+        Assert.IsType<Ok<CheckoutResponse>>(await Run(db, Vipps(captured), Request("Shipping")));
+
+        var order = await OnlyOrderAsync(postgres, db);
+        Assert.Equal(rate, order.VatRateBasisPoints);
+        var request = Assert.Single(captured);
+        Assert.Equal(1_318_900, request.AmountInOre);
+        Assert.Equal(2, request.ReceiptLines.Count);
+        Assert.All(request.ReceiptLines, l => Assert.Equal(rate, l.TaxRateBasisPoints));
     }
 
     [Fact]
@@ -191,6 +225,47 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         await SeedAsync(db);
         var recorder = new RecordingVippsHandler();
+        await using var provider = RecordingVippsProvider(recorder);
+
+        var result = await Checkout.Handle(Request(), Caller(true), db, provider.GetRequiredService<IVippsClient>(), Config, NullLogger<CheckoutRequest>.Instance, Ct);
+
+        Assert.IsType<Ok<CheckoutResponse>>(result);
+        using var body = System.Text.Json.JsonDocument.Parse(Assert.Single(recorder.PaymentBodies));
+        Assert.True(body.RootElement.TryGetProperty("reference", out _));
+        Assert.False(body.RootElement.TryGetProperty("profile", out _));
+    }
+
+    [Fact]
+    public async Task Checkout_WithVat_SendsVippsTheVatOfEachLine()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SetVatRegisteredAsync(db, true);
+        await SeedAsync(db, editDelivery: EnableShipping);
+        var recorder = new RecordingVippsHandler();
+        await using var provider = RecordingVippsProvider(recorder);
+
+        var result = await Checkout.Handle(Request("Shipping"), Caller(true), db, provider.GetRequiredService<IVippsClient>(), Config, NullLogger<CheckoutRequest>.Instance, Ct);
+
+        Assert.IsType<Ok<CheckoutResponse>>(result);
+        using var body = System.Text.Json.JsonDocument.Parse(Assert.Single(recorder.PaymentBodies));
+        Assert.Equal(1_318_900, body.RootElement.GetProperty("amount").GetProperty("value").GetInt32());
+        var lines = body.RootElement.GetProperty("receipt").GetProperty("orderLines").EnumerateArray().ToList();
+        Assert.Equal(2, lines.Count);
+        AssertLine(lines[0], 1_299_000, 1_039_200, 259_800);
+        AssertLine(lines[1], 19_900, 15_920, 3_980);
+
+        static void AssertLine(System.Text.Json.JsonElement line, int total, int excludingTax, int tax)
+        {
+            Assert.Equal(2500, line.GetProperty("taxRate").GetInt32());
+            Assert.Equal(total, line.GetProperty("totalAmount").GetInt32());
+            Assert.Equal(excludingTax, line.GetProperty("totalAmountExcludingTax").GetInt32());
+            Assert.Equal(tax, line.GetProperty("totalTaxAmount").GetInt32());
+            Assert.Equal(tax, Vat.PartOf(total, 2500));
+        }
+    }
+
+    private static ServiceProvider RecordingVippsProvider(RecordingVippsHandler recorder)
+    {
         var environment = new Mock<IVippsEnvironment>();
         environment.Setup(e => e.IsTestAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var services = new ServiceCollection();
@@ -207,14 +282,7 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
                 o.Test.MerchantSerialNumber = "123456";
             })
             .ConfigurePrimaryHttpMessageHandler(() => recorder);
-        await using var provider = services.BuildServiceProvider();
-
-        var result = await Checkout.Handle(Request(), Caller(true), db, provider.GetRequiredService<IVippsClient>(), Config, NullLogger<CheckoutRequest>.Instance, Ct);
-
-        Assert.IsType<Ok<CheckoutResponse>>(result);
-        using var body = System.Text.Json.JsonDocument.Parse(Assert.Single(recorder.PaymentBodies));
-        Assert.True(body.RootElement.TryGetProperty("reference", out _));
-        Assert.False(body.RootElement.TryGetProperty("profile", out _));
+        return services.BuildServiceProvider();
     }
 
     /// <summary>Answers the Vipps token and create payment calls and keeps the create payment bodies.</summary>

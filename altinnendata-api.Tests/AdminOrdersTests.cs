@@ -269,6 +269,53 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task GetAndList_ShowTheVatOfEachLineAndTheOrder_InCamelCase()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var (_, orderId) = await SeedAsync(db, editOrder: o =>
+        {
+            o.VatRateBasisPoints = 2500;
+            o.DeliveryMethod = DeliveryMethod.Shipping;
+            o.DeliveryPriceInOre = 19_900;
+            o.TotalInOre = Total + 19_900;
+        });
+
+        var dto = AssertOk(await AdminOrders.Get(orderId, db, Ct));
+        var summary = Assert.Single(Assert.IsType<Ok<List<AdminOrderSummaryDto>>>(await AdminOrders.List(db, Ct)).Value!);
+
+        Assert.Equal(2500, dto.VatRateBasisPoints);
+        Assert.Equal(259_800, dto.BuildVatInOre);
+        Assert.Equal(3_980, dto.DeliveryVatInOre);
+        Assert.Equal(263_780, dto.VatInOre);
+        Assert.Equal(2500, summary.VatRateBasisPoints);
+        Assert.Equal(263_780, summary.VatInOre);
+
+        var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(dto, web));
+        Assert.Equal(2500, json.RootElement.GetProperty("vatRateBasisPoints").GetInt32());
+        Assert.Equal(259_800, json.RootElement.GetProperty("buildVatInOre").GetInt32());
+        Assert.Equal(3_980, json.RootElement.GetProperty("deliveryVatInOre").GetInt32());
+        Assert.Equal(263_780, json.RootElement.GetProperty("vatInOre").GetInt32());
+        using var summaryJson = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(summary, web));
+        Assert.Equal(2500, summaryJson.RootElement.GetProperty("vatRateBasisPoints").GetInt32());
+        Assert.Equal(263_780, summaryJson.RootElement.GetProperty("vatInOre").GetInt32());
+    }
+
+    [Fact]
+    public async Task Get_AnOrderWithoutVat_ShowsNoVat()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var (_, orderId) = await SeedAsync(db);
+
+        var dto = AssertOk(await AdminOrders.Get(orderId, db, Ct));
+
+        Assert.Equal(0, dto.VatRateBasisPoints);
+        Assert.Equal(0, dto.BuildVatInOre);
+        Assert.Equal(0, dto.DeliveryVatInOre);
+        Assert.Equal(0, dto.VatInOre);
+    }
+
+    [Fact]
     public async Task Actions_OnAnUnknownOrder_Return404()
     {
         await using var db = await postgres.NewContextAsync();
