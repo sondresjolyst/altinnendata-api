@@ -195,7 +195,11 @@ namespace altinnendata_api.Features.Shop
                 ? $"<p>Vi har betalt tilbake {amount} kr til betalingsmåten du brukte i Vipps. Det kan ta noen dager før beløpet vises hos deg.</p>"
                 : $"<p>We have refunded {amount} kr to the payment method you used in Vipps. It can take a few days before the amount appears in your account.</p>");
             if (o.VatRateBasisPoints > 0)
-                body.Append($"<p>{VatLabel(o, no)}: {Kroner(Vat.PartOf(amountInOre, o.VatRateBasisPoints), o.Locale)} kr</p>");
+            {
+                // A refund of the whole order carries the order's VAT, the sum of the line VAT, so the two never differ by an øre.
+                var vat = amountInOre == o.TotalInOre ? Vat.Of(o) : Vat.PartOf(amountInOre, o.VatRateBasisPoints);
+                body.Append($"<p>{VatLabel(o, no)}: {Kroner(vat, o.Locale)} kr</p>");
+            }
             var subject = !all ? partSubject
                 : no ? $"Pengene for ordre {o.Reference} er betalt tilbake" : $"Order {o.Reference} is refunded";
             return new EmailMessage(o.BuyerEmail, subject, BrandedEmail.Html(s, no, no ? "Tilbakebetalt" : "Refunded", heading, body.ToString(), footer: BrandedEmail.OrderFooter(s, no)));

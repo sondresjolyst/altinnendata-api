@@ -158,6 +158,21 @@ public class OrderEmailsTests : TestBase
         Assert.Contains(line, body);
     }
 
+    [Fact]
+    public void RefundEmail_ForTheWholeOrder_ShowsTheOrderVat_TheSumOfTheLineVat()
+    {
+        var order = WithVat(NewOrder());
+        order.BuildPriceInOre = 1_299_002;
+        order.DeliveryPriceInOre = 19_902;
+        order.TotalInOre = 1_318_904;
+        Assert.Equal(263_780, Vat.Of(order));
+        Assert.Equal(263_781, Vat.PartOf(1_318_904, 2500));
+
+        var body = OrderEmails.BuyerRefunded(Refunded(order), 1_318_904, new AppSettings()).HtmlBody;
+
+        Assert.Contains("<p>Herav MVA 25 %: 2 637,80 kr</p>", body);
+    }
+
     [Theory]
     [InlineData("no")]
     [InlineData("en")]
