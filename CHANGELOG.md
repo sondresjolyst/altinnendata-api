@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.26.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.0...v1.26.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **logging:** log ASP.NET request lines only at warning ([#236](https://github.com/sondresjolyst/altinnendata-api/issues/236)) ([3754317](https://github.com/sondresjolyst/altinnendata-api/commit/37543172bb46d07d1df0589f2469948ea9e4a824))
+
 ## [1.26.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.25.0...v1.26.0) (2026-12-22)
 
 
