@@ -112,7 +112,7 @@ public class OrderEmailsTests : TestBase
 
     [Theory]
     [InlineData("no", "<tr><td>Herav MVA 25 %</td><td align=\"right\">2 637,80 kr</td></tr>")]
-    [InlineData("en", "<tr><td>Of which VAT 25 %</td><td align=\"right\">2,637.80 kr</td></tr>")]
+    [InlineData("en", "<tr><td>Of which VAT 25%</td><td align=\"right\">2,637.80 kr</td></tr>")]
     public void BuyerConfirmation_WithVat_ShowsTheVatUnderTheTotal(string locale, string row)
     {
         var body = OrderEmails.BuyerConfirmation(WithVat(NewOrder(locale)), Seller(vatRegistered: true), Config()).HtmlBody;
@@ -147,9 +147,9 @@ public class OrderEmailsTests : TestBase
 
     [Theory]
     [InlineData("no", 1_318_900, "<p>Herav MVA 25 %: 2 637,80 kr</p>")]
-    [InlineData("en", 1_318_900, "<p>Of which VAT 25 %: 2,637.80 kr</p>")]
+    [InlineData("en", 1_318_900, "<p>Of which VAT 25%: 2,637.80 kr</p>")]
     [InlineData("no", 300_001, "<p>Herav MVA 25 %: 600,00 kr</p>")]
-    [InlineData("en", 12_345, "<p>Of which VAT 25 %: 24.69 kr</p>")]
+    [InlineData("en", 12_345, "<p>Of which VAT 25%: 24.69 kr</p>")]
     public void RefundEmail_WithVat_ShowsTheVatOfTheAmountRefunded(string locale, int amount, string line)
     {
         var order = WithVat(NewOrder(locale));

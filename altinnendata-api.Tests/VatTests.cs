@@ -45,10 +45,10 @@ public class VatTests
     }
 
     [Theory]
-    [InlineData(2500, true, "25")]
-    [InlineData(2500, false, "25")]
-    [InlineData(1250, true, "12,5")]
-    [InlineData(1250, false, "12.5")]
+    [InlineData(2500, true, "25 %")]
+    [InlineData(2500, false, "25%")]
+    [InlineData(1250, true, "12,5 %")]
+    [InlineData(1250, false, "12.5%")]
     public void PercentText_ReadsAsAPercentage(int rate, bool norwegian, string text) =>
         Assert.Equal(text, Vat.PercentText(rate, norwegian));
 }

@@ -29,11 +29,11 @@ namespace altinnendata_api.Features.Shop
         /// <summary>The VAT on the order, the sum of the VAT on each line.</summary>
         public static int Of(Order o) => BuildOf(o) + DeliveryOf(o);
 
-        /// <summary>The rate as people read it, <c>25</c> for 2500 and <c>12,5</c> or <c>12.5</c> for 1250.</summary>
+        /// <summary>The rate as a percentage, <c>25 %</c> and <c>12,5 %</c> in Norwegian, <c>25%</c> and <c>12.5%</c> in English.</summary>
         public static string PercentText(int rateBasisPoints, bool norwegian)
         {
             var text = (rateBasisPoints / 100m).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
-            return norwegian ? text.Replace('.', ',') : text;
+            return norwegian ? $"{text.Replace('.', ',')} %" : $"{text}%";
         }
     }
 }

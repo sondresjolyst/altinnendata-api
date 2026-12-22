@@ -231,9 +231,9 @@ namespace altinnendata_api.Features.Shop
             return body.ToString();
         }
 
-        /// <summary>The VAT line label, <c>Herav MVA 25 %</c> or <c>Of which VAT 25 %</c>.</summary>
+        /// <summary>The VAT line label, <c>Herav MVA 25 %</c> or <c>Of which VAT 25%</c>.</summary>
         private static string VatLabel(Order o, bool no) =>
-            $"{(no ? "Herav MVA" : "Of which VAT")} {Vat.PercentText(o.VatRateBasisPoints, no)} %";
+            $"{(no ? "Herav MVA" : "Of which VAT")} {Vat.PercentText(o.VatRateBasisPoints, no)}";
 
         private static EmailButton AdminButton(Order o, IConfiguration config) =>
             new("Åpne ordren i admin", SiteLinks.AdminOrder(config, o.Id));
