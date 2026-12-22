@@ -49,6 +49,12 @@ namespace altinnendata_api.Models.Shop
         public int BuildPriceInOre { get; set; }
 
         public int TotalInOre { get; set; }
+
+        /// <summary>
+        /// The VAT rate of the order in basis points, 2500 for 25 % and 0 for none. Set at checkout from whether the
+        /// business was VAT registered then. The prices above include it.
+        /// </summary>
+        public int VatRateBasisPoints { get; set; }
         public int CapturedInOre { get; set; }
         public int RefundedInOre { get; set; }
 

@@ -147,6 +147,17 @@ public class OrderDocumentsTests
     }
 
     [Theory]
+    [InlineData(true, "123 456 789", "123 456 789 MVA")]
+    [InlineData(false, "123 456 789", "123 456 789")]
+    [InlineData(true, "", "")]
+    public void WithdrawalForm_AddsMvaToTheOrgNumberOnceRegistered(bool vatRegistered, string orgNumber, string shown)
+    {
+        var seller = new AppSettings { OrgNumber = orgNumber, VatRegistered = vatRegistered };
+
+        Assert.Equal(shown, OrderDocuments.WithdrawalFormRequest(NewOrder(), seller).Seller.OrganizationNumber);
+    }
+
+    [Theory]
     [InlineData("no", WithdrawalFormLanguage.Norwegian)]
     [InlineData("nb", WithdrawalFormLanguage.Norwegian)]
     [InlineData("en", WithdrawalFormLanguage.English)]

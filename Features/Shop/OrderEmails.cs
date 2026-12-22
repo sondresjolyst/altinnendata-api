@@ -194,6 +194,8 @@ namespace altinnendata_api.Features.Shop
             body.Append(no
                 ? $"<p>Vi har betalt tilbake {amount} kr til betalingsmåten du brukte i Vipps. Det kan ta noen dager før beløpet vises hos deg.</p>"
                 : $"<p>We have refunded {amount} kr to the payment method you used in Vipps. It can take a few days before the amount appears in your account.</p>");
+            if (o.VatRateBasisPoints > 0)
+                body.Append($"<p>{VatLabel(o, no)}: {Kroner(Vat.PartOf(amountInOre, o.VatRateBasisPoints), o.Locale)} kr</p>");
             var subject = !all ? partSubject
                 : no ? $"Pengene for ordre {o.Reference} er betalt tilbake" : $"Order {o.Reference} is refunded";
             return new EmailMessage(o.BuyerEmail, subject, BrandedEmail.Html(s, no, no ? "Tilbakebetalt" : "Refunded", heading, body.ToString(), footer: BrandedEmail.OrderFooter(s, no)));
@@ -205,6 +207,8 @@ namespace altinnendata_api.Features.Shop
             body.Append($"<tr><td>{Enc(o.BuildTitle)}</td><td align=\"right\">{Kroner(o.BuildPriceInOre, o.Locale)} kr</td></tr>");
             body.Append($"<tr><td>{Enc(o.DeliveryLabel)}</td><td align=\"right\">{Kroner(o.DeliveryPriceInOre, o.Locale)} kr</td></tr>");
             body.Append($"<tr><td><strong>{(no ? "Totalt" : "Total")}</strong></td><td align=\"right\"><strong>{Kroner(o.TotalInOre, o.Locale)} kr</strong></td></tr>");
+            if (o.VatRateBasisPoints > 0)
+                body.Append($"<tr><td>{VatLabel(o, no)}</td><td align=\"right\">{Kroner(Vat.Of(o), o.Locale)} kr</td></tr>");
             body.Append("</table>");
         }
 
@@ -220,10 +224,16 @@ namespace altinnendata_api.Features.Shop
             Row("Vare", Enc(o.BuildTitle));
             Row("Levering", Enc(o.DeliveryLabel));
             Row("Totalt", $"{Kroner(o.TotalInOre, "no")} kr");
+            if (o.VatRateBasisPoints > 0)
+                Row(VatLabel(o, true), $"{Kroner(Vat.Of(o), "no")} kr");
             Row("Bestilt", OsloDate(o.CreatedAt));
             body.Append("<p>Kundens opplysninger finner du i admin.</p>");
             return body.ToString();
         }
+
+        /// <summary>The VAT line label, <c>Herav MVA 25 %</c> or <c>Of which VAT 25 %</c>.</summary>
+        private static string VatLabel(Order o, bool no) =>
+            $"{(no ? "Herav MVA" : "Of which VAT")} {Vat.PercentText(o.VatRateBasisPoints, no)} %";
 
         private static EmailButton AdminButton(Order o, IConfiguration config) =>
             new("Åpne ordren i admin", SiteLinks.AdminOrder(config, o.Id));

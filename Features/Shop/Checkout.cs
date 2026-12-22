@@ -55,6 +55,8 @@ namespace altinnendata_api.Features.Shop
 
             VippsPhoneNumber.TryNormalize(req.Phone, out var phone);
             var order = NewOrder(req, locale, phone, build, delivery);
+            var vatRegistered = await db.AppSettings.AsNoTracking().Where(a => a.Id == 1).Select(a => a.VatRegistered).FirstOrDefaultAsync(ct);
+            order.VatRateBasisPoints = Vat.RateFor(vatRegistered);
             // A copy of the terms as they read now, for the confirmation email (angrerettloven § 18).
             order.TermsVersion = req.TermsVersion;
             order.TermsAcceptedIp = NullIfEmpty(IpTruncator.Truncate(http.Connection.RemoteIpAddress?.ToString()));
@@ -236,10 +238,10 @@ namespace altinnendata_api.Features.Shop
         {
             List<VippsReceiptLine> lines =
             [
-                new() { Id = $"build-{order.PcBuildId}", Name = order.BuildTitle, UnitPriceInOre = order.BuildPriceInOre, Quantity = 1 }
+                new() { Id = $"build-{order.PcBuildId}", Name = order.BuildTitle, UnitPriceInOre = order.BuildPriceInOre, Quantity = 1, TaxRateBasisPoints = order.VatRateBasisPoints }
             ];
             if (order.DeliveryPriceInOre > 0)
-                lines.Add(new() { Id = $"delivery-{order.DeliveryMethod}", Name = order.DeliveryLabel, UnitPriceInOre = order.DeliveryPriceInOre, Quantity = 1 });
+                lines.Add(new() { Id = $"delivery-{order.DeliveryMethod}", Name = order.DeliveryLabel, UnitPriceInOre = order.DeliveryPriceInOre, Quantity = 1, TaxRateBasisPoints = order.VatRateBasisPoints });
 
             return new VippsCreatePaymentRequest
             {

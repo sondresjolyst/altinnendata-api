@@ -68,7 +68,8 @@ namespace altinnendata_api.Features.Shop
                 new WithdrawalFormSeller(s.CompanyName)
                 {
                     LegalName = s.CompanyLegalName,
-                    OrganizationNumber = s.OrgNumber,
+                    // Registered for VAT, the org number carries MVA, as in the emails.
+                    OrganizationNumber = s.VatRegistered && !string.IsNullOrWhiteSpace(s.OrgNumber) ? $"{s.OrgNumber.Trim()} MVA" : s.OrgNumber,
                     AddressLines = [s.FormattedAddress],
                     Email = s.PublicEmail,
                 },
