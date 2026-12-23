@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.26.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.1...v1.26.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **content:** track page section images so cleanup keeps and removes them correctly ([#240](https://github.com/sondresjolyst/altinnendata-api/issues/240)) ([3eebda3](https://github.com/sondresjolyst/altinnendata-api/commit/3eebda304f76252bfae304c6392355c2db4b94b6)), closes [#212](https://github.com/sondresjolyst/altinnendata-api/issues/212)
+* **deps:** update AppKit.Mcp to 0.4.0 and AppKit.Auth to 2.5.0 ([#238](https://github.com/sondresjolyst/altinnendata-api/issues/238)) ([31c400e](https://github.com/sondresjolyst/altinnendata-api/commit/31c400e3d4e338a901a111f7fdec5c1c83f359cf))
+
 ## [1.26.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.0...v1.26.1) (2026-12-22)
 
 
