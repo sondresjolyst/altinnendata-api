@@ -93,6 +93,7 @@ namespace altinnendata_api
             builder.Services.AddAppKitContentImages<ApplicationDbContext>(builder.Configuration.GetSection("Storage"));
             builder.Services.AddScoped<altinnendata_api.Features.ContentVersions.ContentVersionService>();
             builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IAccountDataEraser<User>, altinnendata_api.Features.ContentVersions.ContentVersionUserEraser>());
+            builder.Services.AddScoped<altinnendata_api.Features.Pages.PageSectionImageService>();
             builder.Services.AddScoped<altinnendata_api.Features.Articles.ArticleService>();
             builder.Services.AddScoped<altinnendata_api.Features.Faq.FaqService>();
             builder.Services.AddScoped<altinnendata_api.Features.Builds.BuildService>();
@@ -233,6 +234,7 @@ namespace altinnendata_api
                 o.Locales = Locales.Supported;
                 o.DefaultLocale = Locales.Default;
                 o.Policy = Policies.Admin;
+                o.OnSaved = altinnendata_api.Features.Pages.PageSectionImageService.OnSavedAsync;
             });
             app.MapAppKitUserAdmin<User, ApplicationDbContext>(configure: o =>
             {

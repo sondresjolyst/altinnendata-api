@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222091558_AddOrderVatRate";
+    public override string LastMigrationId => "20261223140312_TrackPageSectionImages";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1492,6 +1492,27 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("FaqItemTranslations");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.PageSectionImage", b =>
+            {
+                b.Property<string>("PageKey")
+                    .HasMaxLength(40)
+                    .HasColumnType("character varying(40)");
+
+                b.Property<string>("Locale")
+                    .HasMaxLength(10)
+                    .HasColumnType("character varying(10)");
+
+                b.Property<string>("ContentImageId")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.HasKey("PageKey", "Locale", "ContentImageId");
+
+                b.HasIndex("ContentImageId");
+
+                b.ToTable("PageSectionImages");
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.PcBuild", b =>
             {
                 var id = b.Property<int>("Id")
@@ -2529,6 +2550,17 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("FaqItem");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.PageSectionImage", b =>
+            {
+                b.HasOne("SjolystInnovation.AppKit.Storage.Images.ContentImage", "ContentImage")
+                    .WithMany()
+                    .HasForeignKey("ContentImageId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("ContentImage");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.PcBuild", b =>
