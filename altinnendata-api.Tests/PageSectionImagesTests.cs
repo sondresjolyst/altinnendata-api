@@ -38,6 +38,19 @@ public class PageSectionImageIdsTests
         Assert.Equal(["a"], ids);
     }
 
+    [Fact]
+    public void Finds_content_image_urls_in_markdown_but_not_bare_ids_in_text()
+    {
+        const string a = "a0000000000000000000000000000000";
+        const string b = "b0000000000000000000000000000000";
+        const string c = "c0000000000000000000000000000000";
+        var ids = PageSectionImageIds.Parse(
+            "[{\"type\":\"text\",\"body\":\"![Verksted](/content-images/" + a + ") og ![](https://api.altinnendata.no/api/content-images/" + b + "?w=640)\"}," +
+            "{\"type\":\"text\",\"body\":\"" + c + "\"}]");
+
+        Assert.Equal([a, b], ids);
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("{\"imageId\":\"a\"}")]
@@ -260,7 +273,7 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var image = await NewImageAsync(db);
         await SaveAsync(db, "home", "no", Sections(image));
-        await db.Database.ExecuteSqlRawAsync("""UPDATE "HomePageContents" SET "SectionsJson" = 'not json'""", Ct);
+        await db.Database.ExecuteSqlRawAsync("""UPDATE "HomePageContents" SET "SectionsJson" = 'not json' WHERE "Key" = 'home' AND "Locale" = 'no'""", Ct);
         var logger = new ListLogger<PageSectionImageService>();
 
         await Service(db, logger).SyncAsync("home", "no", Ct);
@@ -268,6 +281,61 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
         Assert.Equal([image], await RowsAsync(db, "home", "no"));
         Assert.True(await ExistsAsync(db, image));
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task An_image_in_the_markdown_of_a_text_section_is_tracked_and_deleted_when_dropped()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var image = await NewImageAsync(db);
+        var markdown = "[{\"id\":\"t\",\"type\":\"text\",\"visible\":true,\"heading\":\"Om oss\",\"body\":\"![Verksted](/content-images/" + image + ")\"}]";
+
+        await SaveAsync(db, "about", "no", markdown);
+        Assert.Equal([image], await RowsAsync(db, "about", "no"));
+
+        await SaveAsync(db, "about", "no", "[]");
+        Assert.False(await ExistsAsync(db, image));
+    }
+
+    [Fact]
+    public async Task Reconcile_puts_back_rows_deleted_by_hand_and_deletes_no_images()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var home = await NewImageAsync(db);
+        var about = await NewImageAsync(db);
+        var stale = await NewImageAsync(db);
+        await SaveAsync(db, "home", "no", Sections(home));
+        await SaveAsync(db, "about", "en", Sections(about, stale));
+        // Rows lost by hand, and a save that dropped the stale image while its hook failed.
+        db.ChangeTracker.Clear();
+        await db.PageSectionImages.Where(r => r.ContentImageId != stale).ExecuteDeleteAsync(Ct);
+        await db.Database.ExecuteSqlRawAsync("""UPDATE "HomePageContents" SET "SectionsJson" = {0} WHERE "Key" = 'about'""", [Sections(about)], Ct);
+
+        await Service(db).ReconcileAsync(Ct);
+
+        Assert.Equal([home], await RowsAsync(db, "home", "no"));
+        Assert.Equal([about], await RowsAsync(db, "about", "en"));
+        Assert.True(await ExistsAsync(db, home));
+        Assert.True(await ExistsAsync(db, about));
+        Assert.True(await ExistsAsync(db, stale));
+    }
+
+    [Fact]
+    public async Task The_startup_reconcile_logs_a_failure_instead_of_throwing()
+    {
+        var db = await postgres.NewContextAsync();
+        await db.DisposeAsync();
+        var services = new ServiceCollection();
+        services.AddSingleton(db);
+        services.AddSingleton(CreateImageService(db));
+        services.AddSingleton<ILogger<PageSectionImageService>>(new ListLogger<PageSectionImageService>());
+        services.AddScoped<PageSectionImageService>();
+        using var provider = services.BuildServiceProvider();
+        var logger = new ListLogger<PageSectionImageReconcileService>();
+
+        await new PageSectionImageReconcileService(provider.GetRequiredService<IServiceScopeFactory>(), logger).RunOnceAsync(Ct);
+
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error);
     }
 }
 
@@ -287,12 +355,16 @@ public class PageSectionImagesMigrationTests(PostgresDatabase postgres) : TestBa
                 ('a0000000000000000000000000000000', 'a.png', 'image/png', 1, 0, 0, 'a.png', now()),
                 ('b0000000000000000000000000000000', 'b.png', 'image/png', 1, 0, 0, 'b.png', now()),
                 ('c0000000000000000000000000000000', 'c.png', 'image/png', 1, 0, 0, 'c.png', now()),
-                ('d0000000000000000000000000000000', 'd.png', 'image/png', 1, 0, 0, 'd.png', now());
+                ('d0000000000000000000000000000000', 'd.png', 'image/png', 1, 0, 0, 'd.png', now()),
+                ('e0000000000000000000000000000000', 'e.png', 'image/png', 1, 0, 0, 'e.png', now()),
+                ('f0000000000000000000000000000000', 'f.png', 'image/png', 1, 0, 0, 'f.png', now()),
+                ('g0000000000000000000000000000000', 'g.png', 'image/png', 1, 0, 0, 'g.png', now());
             INSERT INTO "HomePageContents" ("Key", "Locale", "SectionsJson", "UpdatedAt") VALUES
-                ('home', 'no', '[{{"type":"hero","backgroundImageId":"a0000000000000000000000000000000"}},{{"type":"image","imageId":"b0000000000000000000000000000000"}},{{"type":"image","imageId":"missing"}}]', now()),
+                ('home', 'no', '[{{"type":"hero","backgroundImageId":"a0000000000000000000000000000000"}},{{"type":"image","imageId":"b0000000000000000000000000000000"}},{{"type":"image","imageId":"missing"}},{{"type":"text","body":"![](https://api.altinnendata.no/api/content-images/f0000000000000000000000000000000?w=640)"}}]', now()),
                 ('home', 'en', '[{{"type":"image","imageId":"b0000000000000000000000000000000"}},{{"type":"image","imageId":"b0000000000000000000000000000000"}}]', now()),
-                ('about', 'no', '[{{"type":"gallery","items":[{{"imageId":"c0000000000000000000000000000000"}}]}},{{"type":"text","body":"d0000000000000000000000000000000"}}]', now()),
-                ('about', 'en', 'not json', now());
+                ('about', 'no', '[{{"type":"gallery","items":[{{"imageId":"c0000000000000000000000000000000"}}]}},{{"type":"text","body":"d0000000000000000000000000000000 ![Verksted](/content-images/e0000000000000000000000000000000)"}}]', now()),
+                ('about', 'en', 'not json', now()),
+                ('extra', 'no', '[{{"type":"image","imageId":"g0000000000000000000000000000000"}},{{"type":"text","body":"a\u0000b"}}]', now());
             """, ct);
 
         await db.Database.MigrateAsync(ct);
@@ -300,12 +372,19 @@ public class PageSectionImagesMigrationTests(PostgresDatabase postgres) : TestBa
         var rows = await db.PageSectionImages.AsNoTracking()
             .OrderBy(r => r.PageKey).ThenBy(r => r.Locale).ThenBy(r => r.ContentImageId)
             .Select(r => r.PageKey + "/" + r.Locale + "/" + r.ContentImageId.Substring(0, 1)).ToListAsync(ct);
-        Assert.Equal(["about/no/c", "home/en/b", "home/no/a", "home/no/b"], rows);
+        Assert.Equal(["about/no/c", "about/no/e", "home/en/b", "home/no/a", "home/no/b", "home/no/f"], rows);
 
-        string[] all = ["a0000000000000000000000000000000", "b0000000000000000000000000000000", "c0000000000000000000000000000000", "d0000000000000000000000000000000"];
+        string[] all =
+        [
+            "a0000000000000000000000000000000", "b0000000000000000000000000000000", "c0000000000000000000000000000000",
+            "d0000000000000000000000000000000", "e0000000000000000000000000000000", "f0000000000000000000000000000000",
+            "g0000000000000000000000000000000"
+        ];
         await CreateImageService(db).DeleteOrphansAsync(all, ct);
         var left = await db.ContentImages.AsNoTracking().Select(i => i.Id).OrderBy(i => i).ToListAsync(ct);
-        Assert.Equal(all[..3], left);
+        // d is only a bare id in text. g is only in the row Postgres cannot read as jsonb, which the migration skips.
+        Assert.Equal(["a0000000000000000000000000000000", "b0000000000000000000000000000000", "c0000000000000000000000000000000",
+            "e0000000000000000000000000000000", "f0000000000000000000000000000000"], left);
         Assert.False(db.Database.HasPendingModelChanges());
     }
 
