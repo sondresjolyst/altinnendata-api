@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.26.3](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.2...v1.26.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** update AppKit.Pdf to 2.0.4 ([#243](https://github.com/sondresjolyst/altinnendata-api/issues/243)) ([f0fb10f](https://github.com/sondresjolyst/altinnendata-api/commit/f0fb10f3092288e9a6bab19fd197d8ffda8a9698))
+
 ## [1.26.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.1...v1.26.2) (2026-12-23)
 
 
