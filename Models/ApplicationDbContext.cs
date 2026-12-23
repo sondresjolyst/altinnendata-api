@@ -19,6 +19,7 @@ namespace altinnendata_api.Models
         public DbSet<RefreshToken> RefreshTokens { get; set; }
         public DbSet<AppSettings> AppSettings { get; set; }
         public DbSet<PageSections> PageSections { get; set; }
+        public DbSet<PageSectionImage> PageSectionImages { get; set; }
         public DbSet<LegalPage> LegalPages { get; set; }
         public DbSet<PcBuild> PcBuilds { get; set; }
         public DbSet<PcBuildTranslation> PcBuildTranslations { get; set; }
@@ -220,6 +221,16 @@ namespace altinnendata_api.Models
 
             // The page sections keep the table the home page started in, with one row per page key and locale.
             modelBuilder.AddAppKitPageSections(o => o.TableName = "HomePageContents");
+
+            modelBuilder.Entity<PageSectionImage>()
+                .HasKey(i => new { i.PageKey, i.Locale, i.ContentImageId });
+
+            // Cascade, like an article image: deleting the image itself is the admin's choice.
+            modelBuilder.Entity<PageSectionImage>()
+                .HasOne(i => i.ContentImage)
+                .WithMany()
+                .HasForeignKey(i => i.ContentImageId)
+                .OnDelete(DeleteBehavior.Cascade);
 
             modelBuilder.Entity<PcBuild>()
                 .HasIndex(b => b.Slug)
