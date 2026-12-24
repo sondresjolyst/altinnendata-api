@@ -21,7 +21,8 @@ namespace altinnendata_api.Models.Shop
 
         /// <summary>
         /// For <see cref="OrderNoticeKind.OwnerEmailNotSent"/>, the email that used all its tries:
-        /// <see cref="ConfirmationGaveUpOn"/>, <see cref="OwnerNewOrderGaveUpOn"/> or a notice from <see cref="GaveUpOnNotice"/>.
+        /// the confirmation or the owner's new order email of one round from <see cref="GaveUpOnOrder"/>, or a notice from
+        /// <see cref="GaveUpOnNotice"/>.
         /// </summary>
         public string? GaveUpOn { get; set; }
 
@@ -38,6 +39,12 @@ namespace altinnendata_api.Models.Shop
         public const string OwnerNewOrderGaveUpOn = "OwnerNewOrder";
 
         public static string GaveUpOnNotice(OrderNoticeKind kind, int noticeId) => $"{kind}:{noticeId}";
+
+        /// <summary>
+        /// The key of the confirmation or the owner's new order email in round <paramref name="round"/> of the order,
+        /// so a reservation from a payment link that gives up again is reported again.
+        /// </summary>
+        public static string GaveUpOnOrder(string email, int round) => $"{email}:{round}";
 
         /// <summary>The email a <see cref="GaveUpOn"/> value names: Confirmation, OwnerNewOrder or a notice kind.</summary>
         public static string KindOfGaveUpOn(string? gaveUpOn) => (gaveUpOn ?? "").Split(':')[0];

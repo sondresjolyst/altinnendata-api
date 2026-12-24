@@ -251,14 +251,15 @@ namespace altinnendata_api.Features.Shop
                 .Select(o => new
                 {
                     o.Id,
+                    o.NoticeRound,
                     Confirmation = o.ConfirmationSentAt == null && o.ConfirmationAttempts >= max,
                     Owner = o.OwnerNotifiedAt == null && o.OwnerNotifyAttempts >= max
                 })
                 .ToListAsync(ct);
             foreach (var o in orders)
             {
-                if (o.Confirmation) givenUp.Add((o.Id, OrderNotice.ConfirmationGaveUpOn));
-                if (o.Owner) givenUp.Add((o.Id, OrderNotice.OwnerNewOrderGaveUpOn));
+                if (o.Confirmation) givenUp.Add((o.Id, OrderNotice.GaveUpOnOrder(OrderNotice.ConfirmationGaveUpOn, o.NoticeRound)));
+                if (o.Owner) givenUp.Add((o.Id, OrderNotice.GaveUpOnOrder(OrderNotice.OwnerNewOrderGaveUpOn, o.NoticeRound)));
             }
 
             var notices = await db.OrderNotices.AsNoTracking()

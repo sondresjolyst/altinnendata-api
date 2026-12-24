@@ -53,6 +53,7 @@ namespace altinnendata_api.Features.Shop
             order.OwnerNotifiedAt = null;
             order.OwnerNotifyAttempts = 0;
             order.OwnerNotifyAttemptedAt = null;
+            order.NoticeRound++;
         }
 
         /// <summary>

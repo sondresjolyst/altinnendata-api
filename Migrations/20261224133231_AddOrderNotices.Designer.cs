@@ -12,8 +12,8 @@ using altinnendata_api.Models;
 namespace altinnendata_api.Migrations;
 
 [DbContext(typeof(ApplicationDbContext))]
-[Migration("20261224123419_AddOrderNotices")]
-partial class _20261224123419_AddOrderNotices
+[Migration("20261224133231_AddOrderNotices")]
+partial class _20261224133231_AddOrderNotices
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -1911,6 +1911,9 @@ partial class _20261224123419_AddOrderNotices
 
                 b.Property<DateTime?>("MetaEventSentAt")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("NoticeRound")
+                    .HasColumnType("integer");
 
                 b.Property<DateTime?>("OwnerNotifiedAt")
                     .HasColumnType("timestamp with time zone");

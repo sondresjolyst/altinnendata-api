@@ -152,20 +152,27 @@ namespace altinnendata_api.Features.Shop
         /// </summary>
         public static EmailMessage OwnerEmailNotSent(Order o, string email, AppSettings s, IConfiguration config)
         {
-            var (what, todo) = email switch
+            var (name, what, then) = email switch
             {
-                OrderNotice.ConfirmationGaveUpOn => ("Ordrebekreftelsen til kjøperen",
+                OrderNotice.ConfirmationGaveUpOn => ("ordrebekreftelsen", "ordrebekreftelsen til kjøperen",
                     "Send kjøperen ordrebekreftelsen, vilkårene og angrerettskjemaet selv."),
-                OrderNotice.OwnerNewOrderGaveUpOn => ("Varselet om ny ordre", "Se ordren i admin."),
-                nameof(OrderNoticeKind.BuyerCancelled) => ("Beskjeden til kjøperen om at ordren er kansellert", "Gi kjøperen beskjed selv."),
-                nameof(OrderNoticeKind.BuyerRefunded) => ("Beskjeden til kjøperen om tilbakebetalingen", "Gi kjøperen beskjed selv."),
-                nameof(OrderNoticeKind.BuyerReservationEnded) => ("Beskjeden til kjøperen om at reservasjonen i Vipps er opphevet", "Gi kjøperen beskjed selv."),
-                _ => ("Varselet om at reservasjonen i Vipps er opphevet", "Se ordren i admin.")
+                OrderNotice.OwnerNewOrderGaveUpOn => ("varselet om ny ordre", "varselet om den til deg", "Du har fått en ny ordre."),
+                nameof(OrderNoticeKind.BuyerCancelled) => ("beskjeden om kansellering",
+                    "beskjeden til kjøperen om at ordren er kansellert", "Gi kjøperen beskjed selv."),
+                nameof(OrderNoticeKind.BuyerRefunded) => ("beskjeden om tilbakebetaling",
+                    "beskjeden til kjøperen om tilbakebetalingen", "Gi kjøperen beskjed selv."),
+                nameof(OrderNoticeKind.BuyerReservationEnded) => ("beskjeden om opphevet reservasjon",
+                    "beskjeden til kjøperen om at reservasjonen i Vipps er opphevet", "Gi kjøperen beskjed selv."),
+                _ => ("varselet om opphevet reservasjon", "varselet om dette til deg",
+                    "Reservasjonen i Vipps er opphevet.")
             };
-            var subject = $"{what} for ordre {o.Reference} ble ikke sendt";
+            var subject = $"Ordre {o.Reference}: {name} ble ikke sendt";
             var body = new StringBuilder();
-            body.Append("<p>Vi har prøvd å sende den i omtrent en uke uten å lykkes.</p>");
-            body.Append($"<p>{todo}</p>");
+            var tried = $"<p>Butikken prøvde i sju dager å sende {what}.</p>";
+            // An email to the owner is what they missed, so that fact comes first. For the buyer's, the step comes after.
+            body.Append(email is OrderNotice.OwnerNewOrderGaveUpOn or nameof(OrderNoticeKind.OwnerReservationEnded)
+                ? $"<p>{then}</p>{tried}"
+                : $"{tried}<p>{then}</p>");
             body.Append(OwnerFacts(o));
             var html = BrandedEmail.Html(s, true, "E-post ikke sendt", subject, body.ToString(), AdminButton(o, config));
             return new EmailMessage(s.ContactRecipientEmail, subject, html);

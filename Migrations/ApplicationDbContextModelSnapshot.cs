@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224123419_AddOrderNotices";
+    public override string LastMigrationId => "20261224133231_AddOrderNotices";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1913,6 +1913,9 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTime?>("MetaEventSentAt")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("NoticeRound")
+                    .HasColumnType("integer");
 
                 b.Property<DateTime?>("OwnerNotifiedAt")
                     .HasColumnType("timestamp with time zone");

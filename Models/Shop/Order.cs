@@ -97,6 +97,12 @@ namespace altinnendata_api.Models.Shop
         public int OwnerNotifyAttempts { get; set; }
         public DateTime? OwnerNotifyAttemptedAt { get; set; }
 
+        /// <summary>
+        /// Counts the reservations of the order that start the confirmation and the owner's email afresh. A payment
+        /// link moves it on, so each round of those emails can be reported once when it gives up.
+        /// </summary>
+        public int NoticeRound { get; set; }
+
         /// <summary>The emails about later changes to the order, sent in the background. Deleted with the order.</summary>
         public ICollection<OrderNotice> Notices { get; set; } = [];
 

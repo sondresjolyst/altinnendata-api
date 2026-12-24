@@ -7,11 +7,18 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace altinnendata_api.Migrations;
 
 /// <inheritdoc />
-public partial class _20261224123419_AddOrderNotices : Migration
+public partial class _20261224133231_AddOrderNotices : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.AddColumn<int>(
+            name: "NoticeRound",
+            table: "Orders",
+            type: "integer",
+            nullable: false,
+            defaultValue: 0);
+
         migrationBuilder.AddColumn<DateTime>(
             name: "OwnerNotifiedAt",
             table: "Orders",
@@ -78,7 +85,7 @@ public partial class _20261224123419_AddOrderNotices : Migration
         migrationBuilder.Sql(
             """
             INSERT INTO "OrderNotices" ("OrderId", "Kind", "GaveUpOn", "CreatedAt", "SentAt", "Attempts")
-            SELECT "Id", 'OwnerEmailNotSent', 'Confirmation', now(), now(), 0 FROM "Orders"
+            SELECT "Id", 'OwnerEmailNotSent', 'Confirmation:0', now(), now(), 0 FROM "Orders"
             WHERE "ConfirmationSentAt" IS NULL AND "ConfirmationAttempts" >= 8;
             UPDATE "Orders" SET "ConfirmationAttempts" = 34 WHERE "ConfirmationSentAt" IS NULL AND "ConfirmationAttempts" >= 8;
             """);
@@ -89,6 +96,10 @@ public partial class _20261224123419_AddOrderNotices : Migration
     {
         migrationBuilder.DropTable(
             name: "OrderNotices");
+
+        migrationBuilder.DropColumn(
+            name: "NoticeRound",
+            table: "Orders");
 
         migrationBuilder.DropColumn(
             name: "OwnerNotifiedAt",

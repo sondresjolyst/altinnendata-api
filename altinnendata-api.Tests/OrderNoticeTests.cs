@@ -418,10 +418,36 @@ public class OrderNoticeTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(0, await Worker(db).SweepAsync(now.AddDays(1), Ct));
 
         Assert.Equal(
-            [$"Beskjeden til kjøperen om tilbakebetalingen for ordre {reference} ble ikke sendt", $"Ordrebekreftelsen til kjøperen for ordre {reference} ble ikke sendt"],
+            [$"Ordre {reference}: beskjeden om tilbakebetaling ble ikke sendt", $"Ordre {reference}: ordrebekreftelsen ble ikke sendt"],
             Sent(Owner).Select(m => m.Subject).Order());
         Assert.Equal(2, (await NoticesAsync(db, id)).Count(n => n.Kind == OrderNoticeKind.OwnerEmailNotSent && n.SentAt != null));
         Assert.Equal(2, Sent(Buyer).Count);
+    }
+
+    [Fact]
+    public async Task AConfirmationThatGivesUpAgainAfterAPaymentLink_TellsTheOwnerAgain()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var now = DateTime.UtcNow;
+        const int last = OrderConfirmation.MaxAttempts - 1;
+        var id = await SeedAsync(db, edit: o => { o.ConfirmationAttempts = last; o.ConfirmationAttemptedAt = now.AddDays(-1); o.OwnerNotifiedAt = now; });
+        _brevo = m => new EmailResult(m.To != Buyer, Error: "blocked");
+        await Worker(db).SweepAsync(now, Ct);
+
+        // The reservation ended, and the buyer paid again through the payment link. Its confirmation gives up too.
+        await using (var link = postgres.NewContextOn(db))
+        {
+            var order = await link.Orders.SingleAsync(o => o.Id == id, Ct);
+            PaymentLink.Authorized(order, now);
+            order.ConfirmationAttempts = last;
+            order.ConfirmationAttemptedAt = now.AddDays(-1);
+            order.OwnerNotifiedAt = now;
+            await link.SaveChangesAsync(Ct);
+        }
+        await Worker(db).SweepAsync(now.AddMinutes(1), Ct);
+        await Worker(db).SweepAsync(now.AddMinutes(10), Ct);
+
+        Assert.Equal(2, Sent(Owner).Count(m => m.Subject.EndsWith("ordrebekreftelsen ble ikke sendt")));
     }
 
     [Fact]
@@ -493,6 +519,8 @@ public class OrderNoticeTests(PostgresDatabase postgres) : TestBase
         var reserved = await SeedAsync(db);
         var refunded = await SeedAsync(db, OrderStatus.Refunded);
         var pending = await SeedAsync(db, OrderStatus.Pending);
+        // Used the 8 tries a confirmation had before.
+        var givenUp = await SeedAsync(db, OrderStatus.Paid, o => o.ConfirmationAttempts = 8);
 
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync("20261223140312_TrackPageSectionImages", Ct);
@@ -501,6 +529,10 @@ public class OrderNoticeTests(PostgresDatabase postgres) : TestBase
         Assert.NotNull((await OrderAsync(db, reserved)).OwnerNotifiedAt);
         Assert.NotNull((await OrderAsync(db, refunded)).OwnerNotifiedAt);
         Assert.Null((await OrderAsync(db, pending)).OwnerNotifiedAt);
+        Assert.Equal(OrderConfirmation.MaxAttempts, (await OrderAsync(db, givenUp)).ConfirmationAttempts);
+        var notice = Assert.Single(await NoticesAsync(db, givenUp));
+        Assert.Equal((OrderNoticeKind.OwnerEmailNotSent, "Confirmation:0"), (notice.Kind, notice.GaveUpOn));
+        Assert.NotNull(notice.SentAt);
         Assert.Equal(1, await Worker(db).SweepAsync(DateTime.UtcNow.AddHours(1), Ct));
         Assert.Empty(Sent(Owner));
     }
