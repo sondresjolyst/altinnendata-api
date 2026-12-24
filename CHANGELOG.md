@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.27.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.4...v1.27.0) (2026-12-24)
+
+
+### Features
+
+* **page-sections:** rebuild page image rows inside the sections save transaction ([#248](https://github.com/sondresjolyst/altinnendata-api/issues/248)) ([53a343f](https://github.com/sondresjolyst/altinnendata-api/commit/53a343ff78ee4b08312d5c74ffef10ee591568a6)), closes [#241](https://github.com/sondresjolyst/altinnendata-api/issues/241)
+* **shop:** send order emails from a background worker ([#250](https://github.com/sondresjolyst/altinnendata-api/issues/250)) ([eaccfc3](https://github.com/sondresjolyst/altinnendata-api/commit/eaccfc3fad4bf2a6fdf2658be7f9d5199ec0573c)), closes [#171](https://github.com/sondresjolyst/altinnendata-api/issues/171)
+
 ## [1.26.4](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.3...v1.26.4) (2026-12-24)
 
 
