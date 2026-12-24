@@ -235,6 +235,7 @@ namespace altinnendata_api
                 o.Locales = Locales.Supported;
                 o.DefaultLocale = Locales.Default;
                 o.Policy = Policies.Admin;
+                o.OnSaving = altinnendata_api.Features.Pages.PageSectionImageService.OnSavingAsync;
                 o.OnSaved = altinnendata_api.Features.Pages.PageSectionImageService.OnSavedAsync;
             });
             app.MapAppKitUserAdmin<User, ApplicationDbContext>(configure: o =>
