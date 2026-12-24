@@ -2,8 +2,16 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.Articles;
@@ -85,19 +93,28 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
     private static PageSectionImageService Service(ApplicationDbContext db, ILogger<PageSectionImageService>? logger = null) =>
         new(db, CreateImageService(db), logger ?? new ListLogger<PageSectionImageService>());
 
-    /// <summary>Saves the sections as the package's PUT does, then runs the save hook.</summary>
+    /// <summary>
+    /// Saves the sections as the package's PUT does, with the rebuild inside the save's transaction and the image
+    /// cleanup after the commit.
+    /// </summary>
     private static async Task SaveAsync(ApplicationDbContext db, string key, string locale, string json)
     {
-        var page = await db.PageSections.FirstOrDefaultAsync(p => p.Key == key && p.Locale == locale, Ct);
-        if (page == null)
+        IReadOnlyList<string> dropped;
+        await using (var transaction = await db.Database.BeginTransactionAsync(Ct))
         {
-            page = new() { Key = key, Locale = locale };
-            db.PageSections.Add(page);
+            var page = await db.PageSections.FirstOrDefaultAsync(p => p.Key == key && p.Locale == locale, Ct);
+            if (page == null)
+            {
+                page = new() { Key = key, Locale = locale };
+                db.PageSections.Add(page);
+            }
+            page.SectionsJson = json;
+            page.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(Ct);
+            dropped = await Service(db).RebuildAsync(db, key, locale, Ct);
+            await transaction.CommitAsync(Ct);
         }
-        page.SectionsJson = json;
-        page.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync(Ct);
-        await Service(db).SyncAsync(key, locale, Ct);
+        await Service(db).DeleteDroppedAsync(dropped, key, locale);
     }
 
     private async Task<bool> ExistsAsync(ApplicationDbContext db, string imageId)
@@ -276,7 +293,7 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
         await db.Database.ExecuteSqlRawAsync("""UPDATE "HomePageContents" SET "SectionsJson" = 'not json' WHERE "Key" = 'home' AND "Locale" = 'no'""", Ct);
         var logger = new ListLogger<PageSectionImageService>();
 
-        await Service(db, logger).SyncAsync("home", "no", Ct);
+        await Service(db, logger).ReconcileAsync(Ct);
 
         Assert.Equal([image], await RowsAsync(db, "home", "no"));
         Assert.True(await ExistsAsync(db, image));
@@ -298,6 +315,25 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task A_save_waits_while_the_startup_rebuild_holds_the_page_lock()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var image = await NewImageAsync(db);
+        // Holds the lock of the page the way the startup rebuild does while it reads the old sections.
+        await using var other = postgres.NewContextOn(db);
+        await using var held = await other.Database.BeginTransactionAsync(Ct);
+        var lockName = "page-section-images:home:no";
+        await other.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtext({lockName}))", Ct);
+
+        var save = SaveAsync(db, "home", "no", Sections(image));
+        Assert.NotSame(save, await Task.WhenAny(save, Task.Delay(TimeSpan.FromSeconds(1), Ct)));
+
+        await held.RollbackAsync(Ct);
+        await save.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.Equal([image], await RowsAsync(db, "home", "no"));
+    }
+
+    [Fact]
     public async Task Reconcile_puts_back_rows_deleted_by_hand_and_deletes_no_images()
     {
         await using var db = await postgres.NewContextAsync();
@@ -306,7 +342,7 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
         var stale = await NewImageAsync(db);
         await SaveAsync(db, "home", "no", Sections(home));
         await SaveAsync(db, "about", "en", Sections(about, stale));
-        // Rows lost by hand, and a save that dropped the stale image while its hook failed.
+        // Rows lost by hand, and a stale row left from before the rebuild ran inside the save.
         db.ChangeTracker.Clear();
         await db.PageSectionImages.Where(r => r.ContentImageId != stale).ExecuteDeleteAsync(Ct);
         await db.Database.ExecuteSqlRawAsync("""UPDATE "HomePageContents" SET "SectionsJson" = {0} WHERE "Key" = 'about'""", [Sections(about)], Ct);
@@ -402,47 +438,145 @@ public class PageSectionImagesMigrationTests(PostgresDatabase postgres) : TestBa
     }
 }
 
-/// <summary>The page sections PUT runs the save hook that rebuilds the image rows.</summary>
-public class PageSectionImagesEndpointTests
+/// <summary>
+/// The page sections PUT on Postgres writes the sections and their image rows in one transaction, so a rebuild
+/// that fails saves neither.
+/// </summary>
+[Collection("postgres")]
+public class PageSectionImagesSaveTests(PostgresDatabase postgres)
 {
     private const string AdminEmail = "admin@altinnendata.invalid";
     private const string AdminPassword = "Password1!";
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static string Sections(string imageId) =>
+        "[{\"id\":\"s\",\"type\":\"image\",\"visible\":true,\"imageId\":\"" + imageId + "\"}]";
 
     [Fact]
-    public async Task Saving_a_page_tracks_its_images_and_deletes_the_dropped_one()
+    public async Task A_save_writes_the_sections_and_their_image_rows_together()
     {
-        await using var factory = new BadRequestsTests.ApiFactory();
-        var ct = TestContext.Current.CancellationToken;
-        var client = factory.CreateClient();
-        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = AdminEmail, password = AdminPassword }, ct);
+        await using var app = await StartAsync();
+        var image = await app.NewImageAsync();
+
+        var saved = await app.PutAsync("home", "no", Sections(image));
+
+        saved.EnsureSuccessStatusCode();
+        Assert.Equal(Sections(image), await app.SectionsAsync("home", "no"));
+        Assert.Equal([image], await app.RowsAsync("home", "no"));
+
+        (await app.PutAsync("home", "no", "[]")).EnsureSuccessStatusCode();
+
+        Assert.Empty(await app.RowsAsync("home", "no"));
+        Assert.False(await app.ImageExistsAsync(image));
+    }
+
+    [Fact]
+    public async Task A_rebuild_that_throws_saves_neither_the_sections_nor_the_rows()
+    {
+        await using var app = await StartAsync();
+        var kept = await app.NewImageAsync();
+        var added = await app.NewImageAsync();
+        (await app.PutAsync("about", "en", Sections(kept))).EnsureSuccessStatusCode();
+        app.Failing.Fail = true;
+
+        var saved = await app.PutAsync("about", "en", Sections(added));
+
+        Assert.False(saved.IsSuccessStatusCode);
+        Assert.Equal(Sections(kept), await app.SectionsAsync("about", "en"));
+        Assert.Equal([kept], await app.RowsAsync("about", "en"));
+        Assert.True(await app.ImageExistsAsync(kept));
+    }
+
+    private async Task<App> StartAsync()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var app = new App(db.Database.GetConnectionString()!);
+        var client = app.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = AdminEmail, password = AdminPassword }, Ct);
         login.EnsureSuccessStatusCode();
-        var token = (await login.Content.ReadFromJsonAsync<TokenResponse>(ct))!.Token;
+        var token = (await login.Content.ReadFromJsonAsync<TokenResponse>(Ct))!.Token;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        app.Admin = client;
+        return app;
+    }
 
-        var image = new ContentImage { FileName = "a.png", ContentType = "image/png", StoredPath = $"{Guid.NewGuid():N}.png" };
-        using (var scope = factory.Services.CreateScope())
+    /// <summary>Fails a save that adds or removes image rows, the way a lost database connection would.</summary>
+    private sealed class FailingImageRows : SaveChangesInterceptor
+    {
+        public bool Fail { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            if (Fail && eventData.Context!.ChangeTracker.Entries<PageSectionImage>().Any(e => e.State is EntityState.Added or EntityState.Deleted))
+                throw new DbUpdateException("The database connection was lost.");
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    /// <summary>The app from Program.cs on a migrated Postgres database.</summary>
+    private sealed class App(string connectionString) : WebApplicationFactory<Program>
+    {
+        public FailingImageRows Failing { get; } = new();
+        public HttpClient Admin { get; set; } = null!;
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Development");
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Database:AutoMigrate"] = "false",
+                ["Jwt:Key"] = "a-test-signing-key-that-is-long-enough-0123456789",
+                ["Jwt:Issuer"] = "altinnendata-tests",
+                ["Seed:AdminEmail"] = AdminEmail,
+                ["Seed:AdminPassword"] = AdminPassword,
+                ["BrevoSettings:ApiKey"] = "unused",
+                ["BrevoSettings:SenderEmail"] = "post@altinnendata.invalid",
+                ["BrevoSettings:SenderName"] = "Altinnendata",
+            }));
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IHostedService>();
+                services.AddSingleton<IDataProtectionProvider, EphemeralDataProtectionProvider>();
+                services.RemoveAll<IDbContextOptionsConfiguration<ApplicationDbContext>>();
+                services.AddDbContext<ApplicationDbContext>(o => o.UseNpgsql(connectionString).AddInterceptors(Failing));
+            });
+        }
+
+        public Task<HttpResponseMessage> PutAsync(string key, string locale, string json) =>
+            Admin.PutAsync($"/api/content/{key}?locale={locale}", new StringContent(json, Encoding.UTF8, "application/json"), Ct);
+
+        public async Task<string> NewImageAsync()
+        {
+            await using var db = Read();
+            var image = new ContentImage { FileName = "a.png", ContentType = "image/png", StoredPath = $"{Guid.NewGuid():N}.png" };
             db.ContentImages.Add(image);
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(Ct);
+            return image.Id;
         }
 
-        var withImage = "[{\"id\":\"s\",\"type\":\"image\",\"visible\":true,\"imageId\":\"" + image.Id + "\"}]";
-        (await client.PutAsync("/api/content/about?locale=en", new StringContent(withImage, Encoding.UTF8, "application/json"), ct)).EnsureSuccessStatusCode();
-        using (var scope = factory.Services.CreateScope())
+        public async Task<string?> SectionsAsync(string key, string locale)
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var row = Assert.Single(await db.PageSectionImages.ToListAsync(ct));
-            Assert.Equal(("about", "en", image.Id), (row.PageKey, row.Locale, row.ContentImageId));
+            await using var db = Read();
+            return await db.PageSections.Where(p => p.Key == key && p.Locale == locale).Select(p => p.SectionsJson).FirstOrDefaultAsync(Ct);
         }
 
-        (await client.PutAsync("/api/content/about?locale=en", new StringContent("[]", Encoding.UTF8, "application/json"), ct)).EnsureSuccessStatusCode();
-        using (var scope = factory.Services.CreateScope())
+        public async Task<List<string>> RowsAsync(string key, string locale)
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            Assert.Empty(await db.PageSectionImages.ToListAsync(ct));
-            Assert.False(await db.ContentImages.AnyAsync(i => i.Id == image.Id, ct));
+            await using var db = Read();
+            return await db.PageSectionImages.Where(r => r.PageKey == key && r.Locale == locale)
+                .Select(r => r.ContentImageId).OrderBy(i => i).ToListAsync(Ct);
         }
+
+        public async Task<bool> ImageExistsAsync(string imageId)
+        {
+            await using var db = Read();
+            return await db.ContentImages.AnyAsync(i => i.Id == imageId, Ct);
+        }
+
+        // A context without the failing interceptor, so the checks see what was committed.
+        private ApplicationDbContext Read() =>
+            new(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(connectionString).Options);
     }
 
     private sealed record TokenResponse(string Token);
