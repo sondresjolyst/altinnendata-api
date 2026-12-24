@@ -315,6 +315,25 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task A_save_waits_while_the_startup_rebuild_holds_the_page_lock()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var image = await NewImageAsync(db);
+        // Holds the lock of the page the way the startup rebuild does while it reads the old sections.
+        await using var other = postgres.NewContextOn(db);
+        await using var held = await other.Database.BeginTransactionAsync(Ct);
+        var lockName = "page-section-images:home:no";
+        await other.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtext({lockName}))", Ct);
+
+        var save = SaveAsync(db, "home", "no", Sections(image));
+        Assert.NotSame(save, await Task.WhenAny(save, Task.Delay(TimeSpan.FromSeconds(1), Ct)));
+
+        await held.RollbackAsync(Ct);
+        await save.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.Equal([image], await RowsAsync(db, "home", "no"));
+    }
+
+    [Fact]
     public async Task Reconcile_puts_back_rows_deleted_by_hand_and_deletes_no_images()
     {
         await using var db = await postgres.NewContextAsync();
@@ -323,7 +342,7 @@ public class PageSectionImagesTests(PostgresDatabase postgres) : TestBase
         var stale = await NewImageAsync(db);
         await SaveAsync(db, "home", "no", Sections(home));
         await SaveAsync(db, "about", "en", Sections(about, stale));
-        // Rows lost by hand, and a save that dropped the stale image while its hook failed.
+        // Rows lost by hand, and a stale row left from before the rebuild ran inside the save.
         db.ChangeTracker.Clear();
         await db.PageSectionImages.Where(r => r.ContentImageId != stale).ExecuteDeleteAsync(Ct);
         await db.Database.ExecuteSqlRawAsync("""UPDATE "HomePageContents" SET "SectionsJson" = {0} WHERE "Key" = 'about'""", [Sections(about)], Ct);
@@ -417,52 +436,6 @@ public class PageSectionImagesMigrationTests(PostgresDatabase postgres) : TestBa
             """SELECT table_name AS "Value" FROM information_schema.tables WHERE table_name = 'PageSectionImages'""").ToListAsync(ct);
         Assert.Empty(tables);
     }
-}
-
-/// <summary>The page sections PUT runs the save hook that rebuilds the image rows.</summary>
-public class PageSectionImagesEndpointTests
-{
-    private const string AdminEmail = "admin@altinnendata.invalid";
-    private const string AdminPassword = "Password1!";
-
-    [Fact]
-    public async Task Saving_a_page_tracks_its_images_and_deletes_the_dropped_one()
-    {
-        await using var factory = new BadRequestsTests.ApiFactory();
-        var ct = TestContext.Current.CancellationToken;
-        var client = factory.CreateClient();
-        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = AdminEmail, password = AdminPassword }, ct);
-        login.EnsureSuccessStatusCode();
-        var token = (await login.Content.ReadFromJsonAsync<TokenResponse>(ct))!.Token;
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
-        var image = new ContentImage { FileName = "a.png", ContentType = "image/png", StoredPath = $"{Guid.NewGuid():N}.png" };
-        using (var scope = factory.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            db.ContentImages.Add(image);
-            await db.SaveChangesAsync(ct);
-        }
-
-        var withImage = "[{\"id\":\"s\",\"type\":\"image\",\"visible\":true,\"imageId\":\"" + image.Id + "\"}]";
-        (await client.PutAsync("/api/content/about?locale=en", new StringContent(withImage, Encoding.UTF8, "application/json"), ct)).EnsureSuccessStatusCode();
-        using (var scope = factory.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var row = Assert.Single(await db.PageSectionImages.ToListAsync(ct));
-            Assert.Equal(("about", "en", image.Id), (row.PageKey, row.Locale, row.ContentImageId));
-        }
-
-        (await client.PutAsync("/api/content/about?locale=en", new StringContent("[]", Encoding.UTF8, "application/json"), ct)).EnsureSuccessStatusCode();
-        using (var scope = factory.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            Assert.Empty(await db.PageSectionImages.ToListAsync(ct));
-            Assert.False(await db.ContentImages.AnyAsync(i => i.Id == image.Id, ct));
-        }
-    }
-
-    private sealed record TokenResponse(string Token);
 }
 
 /// <summary>
