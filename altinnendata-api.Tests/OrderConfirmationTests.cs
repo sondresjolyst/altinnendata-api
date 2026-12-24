@@ -55,7 +55,8 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
     private OrderConfirmation Confirmation(ApplicationDbContext db) => new(db, Email().Object, _pdf, Config, _log);
 
     private OrderNoticeWorker Worker(ApplicationDbContext db) =>
-        new(db, Confirmation(db), new OrderNoticeSender(db, Email().Object, Config, NullLogger<OrderNoticeSender>.Instance));
+        new(db, Confirmation(db), new OrderNoticeSender(db, Email().Object, Config, NullLogger<OrderNoticeSender>.Instance),
+            NullLogger<OrderNoticeWorker>.Instance);
 
     private static async Task<int> SeedAsync(ApplicationDbContext db, OrderStatus status = OrderStatus.Reserved, string locale = "no",
         bool withTerms = true, Action<Order>? edit = null)

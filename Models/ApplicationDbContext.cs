@@ -181,7 +181,10 @@ namespace altinnendata_api.Models
             {
                 notice.Property(n => n.Kind).HasConversion<string>().HasMaxLength(30);
                 notice.Property(n => n.VippsEvent).HasMaxLength(20);
+                notice.Property(n => n.GaveUpOn).HasMaxLength(60);
                 notice.HasIndex(n => n.OrderId);
+                // The owner hears once about each email that used all its tries.
+                notice.HasIndex(n => new { n.OrderId, n.GaveUpOn }).IsUnique();
             });
 
             modelBuilder.Entity<OrderPayment>(payment =>

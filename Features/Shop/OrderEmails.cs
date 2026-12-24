@@ -146,6 +146,31 @@ namespace altinnendata_api.Features.Shop
             return new EmailMessage(s.ContactRecipientEmail, subject, html);
         }
 
+        /// <summary>
+        /// Tells the owner that an email about the order used all its tries without going out, and what to do
+        /// instead. <paramref name="email"/> names it as <see cref="OrderNotice.KindOfGaveUpOn"/> does.
+        /// </summary>
+        public static EmailMessage OwnerEmailNotSent(Order o, string email, AppSettings s, IConfiguration config)
+        {
+            var (what, todo) = email switch
+            {
+                OrderNotice.ConfirmationGaveUpOn => ("Ordrebekreftelsen til kjøperen",
+                    "Send kjøperen ordrebekreftelsen, vilkårene og angrerettskjemaet selv."),
+                OrderNotice.OwnerNewOrderGaveUpOn => ("Varselet om ny ordre", "Se ordren i admin."),
+                nameof(OrderNoticeKind.BuyerCancelled) => ("Beskjeden til kjøperen om at ordren er kansellert", "Gi kjøperen beskjed selv."),
+                nameof(OrderNoticeKind.BuyerRefunded) => ("Beskjeden til kjøperen om tilbakebetalingen", "Gi kjøperen beskjed selv."),
+                nameof(OrderNoticeKind.BuyerReservationEnded) => ("Beskjeden til kjøperen om at reservasjonen i Vipps er opphevet", "Gi kjøperen beskjed selv."),
+                _ => ("Varselet om at reservasjonen i Vipps er opphevet", "Se ordren i admin.")
+            };
+            var subject = $"{what} for ordre {o.Reference} ble ikke sendt";
+            var body = new StringBuilder();
+            body.Append("<p>Vi har prøvd å sende den i omtrent en uke uten å lykkes.</p>");
+            body.Append($"<p>{todo}</p>");
+            body.Append(OwnerFacts(o));
+            var html = BrandedEmail.Html(s, true, "E-post ikke sendt", subject, body.ToString(), AdminButton(o, config));
+            return new EmailMessage(s.ContactRecipientEmail, subject, html);
+        }
+
         /// <summary>The order is on its way, or ready for pickup. Says nothing about when the money is taken.</summary>
         public static EmailMessage BuyerShipped(Order o, AppSettings s)
         {

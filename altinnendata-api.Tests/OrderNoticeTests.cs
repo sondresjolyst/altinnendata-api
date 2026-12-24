@@ -1,10 +1,13 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using SjolystInnovation.AppKit.Email;
@@ -35,6 +38,7 @@ public class OrderNoticeTests(PostgresDatabase postgres) : TestBase
     private readonly SlowPdf _pdf = new();
     private Func<EmailMessage, EmailResult> _brevo = _ => new EmailResult(true, "id");
     private TimeSpan _brevoDelay = TimeSpan.Zero;
+    private readonly ListLogger<OrderNoticeWorker> _workerLog = new();
 
     /// <summary>A renderer that waits for <see cref="Release"/> when <see cref="Hold"/> is set, as a slow Chromium does.</summary>
     private sealed class SlowPdf : IPdfRenderer
@@ -69,7 +73,26 @@ public class OrderNoticeTests(PostgresDatabase postgres) : TestBase
         var email = Email();
         return new OrderNoticeWorker(db,
             new OrderConfirmation(db, email, _pdf, Config, NullLogger<OrderConfirmation>.Instance),
-            new OrderNoticeSender(db, email, Config, NullLogger<OrderNoticeSender>.Instance));
+            new OrderNoticeSender(db, email, Config, NullLogger<OrderNoticeSender>.Instance), _workerLog);
+    }
+
+    private OrderNoticeSender Sender(ApplicationDbContext db) => new(db, Email(), Config, NullLogger<OrderNoticeSender>.Instance);
+
+    /// <summary>Fails the first command it sees once armed, as a dropped database connection does.</summary>
+    private sealed class FailOnce : DbCommandInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (Armed)
+            {
+                Armed = false;
+                throw new InvalidOperationException("the database connection dropped");
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 
     private List<EmailMessage> Sent(string to)
@@ -355,6 +378,112 @@ public class OrderNoticeTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(0, await Worker(db).SweepAsync(DateTime.UtcNow, Ct));
 
         Assert.Empty(_sent);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AClaim_LeavesAnOrderTheAdminCancelledAfterItWasRead(bool ownerEmail)
+    {
+        await using var db = await postgres.NewContextAsync();
+        var id = await SeedAsync(db, OrderStatus.Cancelled);
+
+        var claimed = ownerEmail
+            ? await Sender(db).TrySendOwnerNewOrderAsync(id, 0, Ct)
+            : await new OrderConfirmation(db, Email(), _pdf, Config, NullLogger<OrderConfirmation>.Instance).TrySendAsync(id, 0, Ct);
+
+        Assert.False(claimed);
+        Assert.Empty(_sent);
+        var order = await OrderAsync(db, id);
+        Assert.Equal((0, 0), (order.ConfirmationAttempts, order.OwnerNotifyAttempts));
+    }
+
+    [Fact]
+    public async Task AnEmailThatUsesAllItsTries_TellsTheOwnerOnce()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var now = DateTime.UtcNow;
+        const int last = OrderConfirmation.MaxAttempts - 1;
+        var id = await SeedAsync(db, OrderStatus.Paid, o =>
+        {
+            o.ConfirmationAttempts = last; o.ConfirmationAttemptedAt = now.AddDays(-1); o.OwnerNotifiedAt = now;
+        });
+        db.OrderNotices.Add(new OrderNotice { OrderId = id, Kind = OrderNoticeKind.BuyerRefunded, AmountInOre = 100, Attempts = last, AttemptedAt = now.AddDays(-1) });
+        await db.SaveChangesAsync(Ct);
+        var reference = (await OrderAsync(db, id)).Reference;
+        _brevo = m => new EmailResult(m.To != Buyer, Error: "blocked");
+
+        Assert.Equal(0, await Worker(db).SweepAsync(now, Ct));
+        Assert.Equal(2, await Worker(db).SweepAsync(now.AddMinutes(6), Ct));
+        Assert.Equal(0, await Worker(db).SweepAsync(now.AddDays(1), Ct));
+
+        Assert.Equal(
+            [$"Beskjeden til kjøperen om tilbakebetalingen for ordre {reference} ble ikke sendt", $"Ordrebekreftelsen til kjøperen for ordre {reference} ble ikke sendt"],
+            Sent(Owner).Select(m => m.Subject).Order());
+        Assert.Equal(2, (await NoticesAsync(db, id)).Count(n => n.Kind == OrderNoticeKind.OwnerEmailNotSent && n.SentAt != null));
+        Assert.Equal(2, Sent(Buyer).Count);
+    }
+
+    [Fact]
+    public async Task WithoutAnOwnerAddress_TheOwnerEmailsWaitWithoutUsingTries()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var id = await SeedAsync(db);
+        await AddNoticeAsync(db, id, OrderNoticeKind.OwnerReservationEnded, DateTime.UtcNow, vippsEvent: "EXPIRED");
+        await db.AppSettings.ExecuteUpdateAsync(s => s.SetProperty(a => a.ContactRecipientEmail, ""), Ct);
+
+        Assert.Equal(1, await Worker(db).SendForOrderAsync(id, DateTime.UtcNow, Ct));
+
+        Assert.Single(Sent(Buyer));
+        Assert.Equal(0, (await OrderAsync(db, id)).OwnerNotifyAttempts);
+        Assert.Equal(0, Assert.Single(await NoticesAsync(db, id)).Attempts);
+        Assert.Single(_workerLog.Entries, e => e.Level == LogLevel.Warning);
+
+        await db.AppSettings.ExecuteUpdateAsync(s => s.SetProperty(a => a.ContactRecipientEmail, Owner), Ct);
+        Assert.Equal(2, await Worker(db).SendForOrderAsync(id, DateTime.UtcNow, Ct));
+        Assert.Equal(2, Sent(Owner).Count);
+    }
+
+    [Fact]
+    public async Task AJobThatThrows_IsLogged_AndTheNextSweepStillSends()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SeedAsync(db, edit: o => o.CreatedAt = DateTime.UtcNow.AddHours(-1));
+        var failOnce = new FailOnce { Armed = true };
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Site:BaseUrl"] = "https://www.altinnendata.no",
+                [OrderNoticeService.SweepIntervalKey] = "00:00:01"
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<ApplicationDbContext>(o => o.UseNpgsql(db.Database.GetConnectionString()).AddInterceptors(failOnce));
+        services.AddSingleton<IConfiguration>(config);
+        services.AddSingleton(Email());
+        services.AddSingleton<IPdfRenderer>(_pdf);
+        services.AddScoped<OrderConfirmation>();
+        services.AddScoped<OrderNoticeSender>();
+        services.AddScoped<OrderNoticeWorker>();
+        await using var provider = services.BuildServiceProvider();
+        var log = new ListLogger<OrderNoticeService>();
+        var service = new OrderNoticeService(provider.GetRequiredService<IServiceScopeFactory>(), new OrderNoticeQueue(), TimeProvider.System, config, log);
+
+        await service.StartAsync(Ct);
+        try
+        {
+            await WaitForEmailsAsync(2, TimeSpan.FromSeconds(15));
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+        }
+
+        Assert.False(failOnce.Armed);
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("sweep"));
+        Assert.Single(Sent(Buyer));
+        Assert.Single(Sent(Owner));
     }
 
     [Fact]

@@ -7,7 +7,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace altinnendata_api.Migrations;
 
 /// <inheritdoc />
-public partial class _20261224104943_AddOrderNotices : Migration
+public partial class _20261224123419_AddOrderNotices : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -41,6 +41,7 @@ public partial class _20261224104943_AddOrderNotices : Migration
                 Kind = table.Column<string>(type: "character varying(30)", maxLength: 30, nullable: false),
                 AmountInOre = table.Column<int>(type: "integer", nullable: true),
                 VippsEvent = table.Column<string>(type: "character varying(20)", maxLength: 20, nullable: true),
+                GaveUpOn = table.Column<string>(type: "character varying(60)", maxLength: 60, nullable: true),
                 CreatedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                 SentAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 Attempts = table.Column<int>(type: "integer", nullable: false),
@@ -62,9 +63,25 @@ public partial class _20261224104943_AddOrderNotices : Migration
             table: "OrderNotices",
             column: "OrderId");
 
+        migrationBuilder.CreateIndex(
+            name: "IX_OrderNotices_OrderId_GaveUpOn",
+            table: "OrderNotices",
+            columns: new[] { "OrderId", "GaveUpOn" },
+            unique: true);
+
         // Orders past Pending had the owner email sent inline before, or never need it, so the sweep leaves them alone.
         migrationBuilder.Sql(
             """UPDATE "Orders" SET "OwnerNotifiedAt" = COALESCE("AuthorizedAt", "CapturedAt", "CreatedAt") WHERE "Status" <> 'Pending';""");
+
+        // A confirmation that used the 8 tries it had before was already logged for sending by hand. It stays given up,
+        // and its give-up notice is recorded as sent, so the owner gets no email about it now.
+        migrationBuilder.Sql(
+            """
+            INSERT INTO "OrderNotices" ("OrderId", "Kind", "GaveUpOn", "CreatedAt", "SentAt", "Attempts")
+            SELECT "Id", 'OwnerEmailNotSent', 'Confirmation', now(), now(), 0 FROM "Orders"
+            WHERE "ConfirmationSentAt" IS NULL AND "ConfirmationAttempts" >= 8;
+            UPDATE "Orders" SET "ConfirmationAttempts" = 34 WHERE "ConfirmationSentAt" IS NULL AND "ConfirmationAttempts" >= 8;
+            """);
     }
 
     /// <inheritdoc />

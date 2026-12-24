@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224104943_AddOrderNotices";
+    public override string LastMigrationId => "20261224123419_AddOrderNotices";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2095,6 +2095,10 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<string>("GaveUpOn")
+                    .HasMaxLength(60)
+                    .HasColumnType("character varying(60)");
+
                 b.Property<string>("Kind")
                     .IsRequired()
                     .HasMaxLength(30)
@@ -2113,6 +2117,9 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("OrderId");
+
+                b.HasIndex("OrderId", "GaveUpOn")
+                    .IsUnique();
 
                 b.ToTable("OrderNotices");
             });

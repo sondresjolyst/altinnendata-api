@@ -223,7 +223,7 @@ namespace altinnendata_api.Features.Shop
             catch (Exception ex) when (DatabaseAbort.IsConflictOrAbort(ex))
             {
                 // A webhook or an admin changed the order or its build meanwhile, or Postgres aborted the save. Whoever
-                // saved sends the emails, and the next run reads the order again.
+                // saved nudges the emails, and the next run reads the order again.
                 if (DatabaseAbort.Is(ex))
                     log.LogWarning(ex, "Payment polling: the database aborted saving {Name} on order {OrderId}, it is checked again next run", change.Name, order.Id);
                 else
@@ -241,7 +241,7 @@ namespace altinnendata_api.Features.Shop
                 }
                 catch (Exception ex)
                 {
-                    log.LogError(ex, "Payment polling: the emails after {Name} on order {OrderId} failed", change.Name, order.Id);
+                    log.LogError(ex, "Payment polling: nudging the emails after {Name} on order {OrderId} failed, the sweep sends them", change.Name, order.Id);
                 }
             }
             return true;

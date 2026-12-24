@@ -1,7 +1,7 @@
 namespace altinnendata_api.Models.Shop
 {
     /// <summary>The email an <see cref="OrderNotice"/> sends.</summary>
-    public enum OrderNoticeKind { BuyerCancelled, BuyerRefunded, OwnerReservationEnded, BuyerReservationEnded }
+    public enum OrderNoticeKind { BuyerCancelled, BuyerRefunded, OwnerReservationEnded, BuyerReservationEnded, OwnerEmailNotSent }
 
     /// <summary>
     /// One email about an order change, saved together with the change. It is sent in the background and marked
@@ -19,6 +19,12 @@ namespace altinnendata_api.Models.Shop
         /// <summary>The Vipps event or state that ended the reservation, for <see cref="OrderNoticeKind.OwnerReservationEnded"/>.</summary>
         public string? VippsEvent { get; set; }
 
+        /// <summary>
+        /// For <see cref="OrderNoticeKind.OwnerEmailNotSent"/>, the email that used all its tries:
+        /// <see cref="ConfirmationGaveUpOn"/>, <see cref="OwnerNewOrderGaveUpOn"/> or a notice from <see cref="GaveUpOnNotice"/>.
+        /// </summary>
+        public string? GaveUpOn { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         /// <summary>When Brevo accepted the email.</summary>
@@ -27,5 +33,17 @@ namespace altinnendata_api.Models.Shop
         /// <summary>How many times the email was tried, and when last, so a retry can back off.</summary>
         public int Attempts { get; set; }
         public DateTime? AttemptedAt { get; set; }
+
+        public const string ConfirmationGaveUpOn = "Confirmation";
+        public const string OwnerNewOrderGaveUpOn = "OwnerNewOrder";
+
+        public static string GaveUpOnNotice(OrderNoticeKind kind, int noticeId) => $"{kind}:{noticeId}";
+
+        /// <summary>The email a <see cref="GaveUpOn"/> value names: Confirmation, OwnerNewOrder or a notice kind.</summary>
+        public static string KindOfGaveUpOn(string? gaveUpOn) => (gaveUpOn ?? "").Split(':')[0];
+
+        /// <summary>The notices that go to the shop owner rather than the buyer.</summary>
+        public static bool IsToOwner(OrderNoticeKind kind) =>
+            kind is OrderNoticeKind.OwnerReservationEnded or OrderNoticeKind.OwnerEmailNotSent;
     }
 }

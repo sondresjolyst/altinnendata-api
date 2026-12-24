@@ -12,8 +12,8 @@ using altinnendata_api.Models;
 namespace altinnendata_api.Migrations;
 
 [DbContext(typeof(ApplicationDbContext))]
-[Migration("20261224104943_AddOrderNotices")]
-partial class _20261224104943_AddOrderNotices
+[Migration("20261224123419_AddOrderNotices")]
+partial class _20261224123419_AddOrderNotices
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -2093,6 +2093,10 @@ partial class _20261224104943_AddOrderNotices
                 b.Property<DateTime>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<string>("GaveUpOn")
+                    .HasMaxLength(60)
+                    .HasColumnType("character varying(60)");
+
                 b.Property<string>("Kind")
                     .IsRequired()
                     .HasMaxLength(30)
@@ -2111,6 +2115,9 @@ partial class _20261224104943_AddOrderNotices
                 b.HasKey("Id");
 
                 b.HasIndex("OrderId");
+
+                b.HasIndex("OrderId", "GaveUpOn")
+                    .IsUnique();
 
                 b.ToTable("OrderNotices");
             });

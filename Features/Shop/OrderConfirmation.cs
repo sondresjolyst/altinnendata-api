@@ -14,8 +14,11 @@ namespace altinnendata_api.Features.Shop
     /// </summary>
     public class OrderConfirmation(ApplicationDbContext db, IEmailSender email, IPdfRenderer pdf, IConfiguration config, ILogger<OrderConfirmation> log)
     {
-        /// <summary>How many tries a confirmation gets, the first one included.</summary>
-        public const int MaxAttempts = 8;
+        /// <summary>
+        /// How many tries an order email gets, the first one included. With the backoff of
+        /// <see cref="OrderNoticeWorker.Backoff"/> that is about 7 days, so a Brevo outage over a weekend is covered.
+        /// </summary>
+        public const int MaxAttempts = 34;
 
         /// <summary>
         /// Tries once to send the confirmation of order <paramref name="orderId"/>, if it is still unsent and has had
@@ -25,7 +28,8 @@ namespace altinnendata_api.Features.Shop
         {
             var now = DateTime.UtcNow;
             var claimed = await db.Orders
-                .Where(o => o.Id == orderId && o.AnonymisedAt == null && o.ConfirmationSentAt == null && o.ConfirmationAttempts == attemptsSeen)
+                .Where(o => o.Id == orderId && o.AnonymisedAt == null && o.ConfirmationSentAt == null && o.ConfirmationAttempts == attemptsSeen
+                    && (o.Status == OrderStatus.Reserved || o.Status == OrderStatus.Paid))
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(o => o.ConfirmationAttempts, attemptsSeen + 1)
                     .SetProperty(o => o.ConfirmationAttemptedAt, now), ct);
