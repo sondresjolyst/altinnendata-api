@@ -23,6 +23,7 @@ public class PaymentLinkTests : TestBase
 
     private readonly Mock<IVippsClient> _vipps = new(MockBehavior.Strict);
     private readonly Mock<IOrderNotifier> _notifier = new();
+    private readonly NoticeRecorder _notices;
     private readonly List<(VippsCreatePaymentRequest Request, string Key)> _created = [];
     private readonly PostgresDatabase postgres;
 
@@ -33,6 +34,7 @@ public class PaymentLinkTests : TestBase
     public PaymentLinkTests(PostgresDatabase postgres)
     {
         this.postgres = postgres;
+        _notices = new NoticeRecorder(postgres);
         _vipps.Setup(v => v.IsTestAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
         _vipps.Setup(v => v.CreatePaymentAsync(It.IsAny<VippsCreatePaymentRequest>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Callback<VippsCreatePaymentRequest, string, CancellationToken>((r, key, _) => _created.Add((r, key)))
@@ -69,6 +71,8 @@ public class PaymentLinkTests : TestBase
             ReservationEndedAt = DateTime.UtcNow.AddHours(-1),
             ConfirmationSentAt = DateTime.UtcNow.AddDays(-8),
             ConfirmationAttempts = 1,
+            OwnerNotifiedAt = DateTime.UtcNow.AddDays(-8),
+            OwnerNotifyAttempts = 1,
             CreatedAt = DateTime.UtcNow.AddDays(-8)
         };
         order.Payments.Add(new OrderPayment { VippsReference = Reference, State = "EXPIRED", CreatedAt = order.CreatedAt });
@@ -130,7 +134,7 @@ public class PaymentLinkTests : TestBase
             Slot = ShopVipps.Slot
         };
         await using var db = postgres.NewContextOn(existing);
-        var outcome = await new ShopWebhookHandler(db, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance).HandleAsync(delivery, Ct);
+        var outcome = await new ShopWebhookHandler(db, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance).HandleAsync(delivery, Ct);
         if (outcome.Kind != VippsWebhookOutcomeKind.Applied) return outcome;
         db.ProcessedWebhookEvents.Add(new VippsProcessedWebhookEvent { Id = delivery.EventKey, Source = delivery.Slot, ProcessedAt = DateTime.UtcNow });
         await db.SaveChangesAsync(Ct);
@@ -521,7 +525,7 @@ public class PaymentLinkTests : TestBase
         async Task PollAsync(DateTime now)
         {
             await using var fresh = postgres.NewContextOn(db);
-            var handler = new ShopWebhookHandler(fresh, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance);
+            var handler = new ShopWebhookHandler(fresh, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance);
             await new ShopPaymentPolling(fresh, _vipps.Object, handler, _notifier.Object, NullLogger<ShopPaymentPolling>.Instance).RunAsync(0, now, Ct);
         }
 
@@ -533,7 +537,7 @@ public class PaymentLinkTests : TestBase
         Assert.Equal(OrderStatus.Failed, order.Status);
         Assert.Equal(orderId, (await BuildAsync(db, buildId)).HeldByOrderId);
         Assert.Contains(order.Payments, p => p.VippsReference == Reference + "-2" && p.State == "EXPIRED");
-        _notifier.Verify(n => n.ReservationEndedAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Empty(await _notices.SavedAsync(db));
 
         Assert.IsType<Ok<CheckoutResponse>>(await PayAsync(db, token));
         Assert.Equal(Reference + "-3", (await OrderAsync(db, orderId)).VippsReference);
@@ -659,10 +663,12 @@ public class PaymentLinkTests : TestBase
         Assert.NotNull(order.PaymentLinkUsedAt);
         Assert.Null(order.ConfirmationSentAt);
         Assert.Equal(0, order.ConfirmationAttempts);
+        Assert.Null(order.OwnerNotifiedAt);
+        Assert.Equal(0, order.OwnerNotifyAttempts);
         Assert.Equal("AUTHORIZED", order.Payments.Single(p => p.VippsReference == Reference + "-2").State);
         Assert.Equal("EXPIRED", order.Payments.Single(p => p.VippsReference == Reference).State);
         Assert.Equal(orderId, (await BuildAsync(db, buildId)).HeldByOrderId);
-        _notifier.Verify(n => n.OrderReservedAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId]);
         AssertProblem(await GetAsync(db, token), StatusCodes.Status404NotFound, "paymentLinkInvalid");
     }
 
@@ -689,6 +695,7 @@ public class PaymentLinkTests : TestBase
         Assert.Equal(BuildAvailability.Reserved, (await BuildAsync(db, buildId)).Availability);
         _notifier.Verify(n => n.PaymentLinkSentAsync(orderId, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -722,6 +729,7 @@ public class PaymentLinkTests : TestBase
         Assert.Equal(orderId, build.HeldByOrderId);
         _notifier.Verify(n => n.PaymentLinkSentAsync(orderId, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
 
         Assert.IsType<Ok<CheckoutResponse>>(await PayAsync(db, token));
         Assert.Equal(Reference + "-3", (await OrderAsync(db, orderId)).VippsReference);
@@ -742,7 +750,7 @@ public class PaymentLinkTests : TestBase
         Assert.Equal(OrderStatus.Failed, order.Status);
         Assert.NotNull(order.ReservationEndedAt);
         Assert.Equal(orderId, (await BuildAsync(db, buildId)).HeldByOrderId);
-        _notifier.Verify(n => n.ReservationEndedAsync(orderId, "EXPIRED", It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId, orderId], "OwnerReservationEnded EXPIRED", "BuyerReservationEnded");
     }
 
     [Fact]
@@ -765,7 +773,7 @@ public class PaymentLinkTests : TestBase
     private async Task<int> CloseExpiredAsync(ApplicationDbContext existing, DateTime now)
     {
         await using var db = postgres.NewContextOn(existing);
-        var handler = new ShopWebhookHandler(db, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance);
+        var handler = new ShopWebhookHandler(db, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance);
         return await new ShopPaymentPolling(db, _vipps.Object, handler, _notifier.Object, NullLogger<ShopPaymentPolling>.Instance)
             .CloseExpiredLinksAsync(now, Ct);
     }
@@ -782,7 +790,7 @@ public class PaymentLinkTests : TestBase
 
         await using (var first = postgres.NewContextOn(db))
         {
-            var handler = new ShopWebhookHandler(first, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance);
+            var handler = new ShopWebhookHandler(first, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance);
             Assert.Equal(0, await new ShopPaymentPolling(first, _vipps.Object, handler, _notifier.Object, log).CloseExpiredLinksAsync(expiresAt, Ct));
         }
 
@@ -839,7 +847,7 @@ public class PaymentLinkTests : TestBase
         async Task RunAsync(DateTime now)
         {
             await using var fresh = postgres.NewContextOn(db);
-            var handler = new ShopWebhookHandler(fresh, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance);
+            var handler = new ShopWebhookHandler(fresh, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance);
             await new ShopPaymentPolling(fresh, _vipps.Object, handler, _notifier.Object, NullLogger<ShopPaymentPolling>.Instance).RunAsync(0, now, Ct);
         }
 

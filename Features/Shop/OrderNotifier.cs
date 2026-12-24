@@ -8,13 +8,7 @@ namespace altinnendata_api.Features.Shop
 {
     public interface IOrderNotifier
     {
-        Task OrderReservedAsync(int orderId, CancellationToken ct);
-        Task OrderCancelledAsync(int orderId, CancellationToken ct);
-        Task OrderRefundedAsync(int orderId, int amountInOre, CancellationToken ct);
         Task OrderShippedAsync(int orderId, CancellationToken ct);
-
-        /// <summary>Vipps ended the reservation of a Reserved order on its own. <paramref name="vippsEvent"/> is the event or state that ended it.</summary>
-        Task ReservationEndedAsync(int orderId, string vippsEvent, CancellationToken ct);
 
         /// <summary>The admin sent the buyer a new payment link. <paramref name="token"/> is the secret in the link.</summary>
         Task PaymentLinkSentAsync(int orderId, string token, CancellationToken ct);
@@ -23,50 +17,18 @@ namespace altinnendata_api.Features.Shop
         Task PaymentLinkExpiredAsync(int orderId, CancellationToken ct);
     }
 
-    /// <summary>Emails the buyer and the owner about an order. A failed send is logged and never thrown.</summary>
-    public class OrderNotifier(ApplicationDbContext db, IEmailSender email, OrderConfirmation confirmation, IConfiguration config, ILogger<OrderNotifier> log) : IOrderNotifier
+    /// <summary>
+    /// Emails the buyer and the owner about the admin's own actions and an expired payment link. A failed send is
+    /// logged and never thrown. The emails about payment changes go through <see cref="OrderNoticeService"/>.
+    /// </summary>
+    public class OrderNotifier(ApplicationDbContext db, IEmailSender email, IConfiguration config, ILogger<OrderNotifier> log) : IOrderNotifier
     {
-        public async Task OrderReservedAsync(int orderId, CancellationToken ct)
-        {
-            var (order, settings) = await LoadAsync(orderId, ct);
-            if (order == null) return;
-
-            // A confirmation that fails here is sent again by OrderConfirmationRetryService. The owner hears once.
-            await confirmation.TrySendAsync(order.Id, order.ConfirmationAttempts, ct);
-            await SendAsync(OrderEmails.OwnerNewOrder(order, settings, config), order, ct);
-        }
-
-        public async Task OrderCancelledAsync(int orderId, CancellationToken ct)
-        {
-            var (order, settings) = await LoadAsync(orderId, ct);
-            if (order == null) return;
-
-            await SendAsync(OrderEmails.BuyerCancelled(order, settings), order, ct);
-        }
-
-        public async Task OrderRefundedAsync(int orderId, int amountInOre, CancellationToken ct)
-        {
-            var (order, settings) = await LoadAsync(orderId, ct);
-            if (order == null) return;
-
-            await SendAsync(OrderEmails.BuyerRefunded(order, amountInOre, settings), order, ct);
-        }
-
         public async Task OrderShippedAsync(int orderId, CancellationToken ct)
         {
             var (order, settings) = await LoadAsync(orderId, ct);
             if (order == null) return;
 
             await SendAsync(OrderEmails.BuyerShipped(order, settings), order, ct);
-        }
-
-        public async Task ReservationEndedAsync(int orderId, string vippsEvent, CancellationToken ct)
-        {
-            var (order, settings) = await LoadAsync(orderId, ct);
-            if (order == null) return;
-
-            await SendAsync(OrderEmails.OwnerReservationEnded(order, vippsEvent, settings, config), order, ct);
-            await SendAsync(OrderEmails.BuyerReservationEnded(order, settings), order, ct);
         }
 
         public async Task PaymentLinkSentAsync(int orderId, string token, CancellationToken ct)

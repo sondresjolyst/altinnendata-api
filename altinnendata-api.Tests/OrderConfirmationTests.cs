@@ -54,8 +54,9 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
 
     private OrderConfirmation Confirmation(ApplicationDbContext db) => new(db, Email().Object, _pdf, Config, _log);
 
-    private OrderNotifier Notifier(ApplicationDbContext db) =>
-        new(db, Email().Object, Confirmation(db), Config, NullLogger<OrderNotifier>.Instance);
+    private OrderNoticeWorker Worker(ApplicationDbContext db) =>
+        new(db, Confirmation(db), new OrderNoticeSender(db, Email().Object, Config, NullLogger<OrderNoticeSender>.Instance),
+            NullLogger<OrderNoticeWorker>.Instance);
 
     private static async Task<int> SeedAsync(ApplicationDbContext db, OrderStatus status = OrderStatus.Reserved, string locale = "no",
         bool withTerms = true, Action<Order>? edit = null)
@@ -108,7 +109,7 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var id = await SeedAsync(db, locale: locale);
 
-        await Notifier(db).OrderReservedAsync(id, Ct);
+        await Worker(db).SendForOrderAsync(id, DateTime.UtcNow, Ct);
 
         var order = await OrderAsync(db, id);
         var buyer = Assert.Single(ToBuyer);
@@ -129,7 +130,7 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
         await using var db = await postgres.NewContextAsync();
         var id = await SeedAsync(db, withTerms: false);
 
-        await Notifier(db).OrderReservedAsync(id, Ct);
+        await Worker(db).SendForOrderAsync(id, DateTime.UtcNow, Ct);
 
         Assert.Equal(["angrerettskjema.pdf"], Assert.Single(ToBuyer).Attachments.Select(a => a.Name));
         Assert.NotNull((await OrderAsync(db, id)).ConfirmationSentAt);
@@ -142,7 +143,7 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
         var id = await SeedAsync(db);
         _pdf.Fail = new TimeoutException("chromium hung");
 
-        await Notifier(db).OrderReservedAsync(id, Ct);
+        await Worker(db).SendForOrderAsync(id, DateTime.UtcNow, Ct);
 
         Assert.Empty(ToBuyer);
         Assert.Single(ToOwner);
@@ -163,7 +164,7 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
             ? (throws ? throw new HttpRequestException("down") : new EmailResult(false, Error: "blocked"))
             : new EmailResult(true);
 
-        await Notifier(db).OrderReservedAsync(id, Ct);
+        await Worker(db).SendForOrderAsync(id, DateTime.UtcNow, Ct);
 
         Assert.Single(ToOwner);
         var order = await OrderAsync(db, id);
@@ -217,21 +218,21 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
     {
         Assert.Equal(
             [5, 10, 20, 40, 80, 160, 320],
-            Enumerable.Range(1, 7).Select(n => OrderConfirmationRetry.Backoff(n).TotalMinutes));
+            Enumerable.Range(1, 7).Select(n => OrderNoticeWorker.Backoff(n).TotalMinutes));
     }
 
     [Fact]
-    public async Task Retry_ResendsReservedAndPaidOrders_WithTheirPdfs_ButNeverTheOwnerEmail()
+    public async Task Sweep_ResendsReservedAndPaidOrders_WithTheirPdfs_AndNotAnOwnerEmailAlreadySent()
     {
         await using var db = await postgres.NewContextAsync();
         var now = DateTime.UtcNow;
-        var reserved = await SeedAsync(db, OrderStatus.Reserved, edit: o => { o.ConfirmationAttempts = 1; o.ConfirmationAttemptedAt = now.AddMinutes(-6); });
-        var paid = await SeedAsync(db, OrderStatus.Paid, edit: o => { o.ConfirmationAttempts = 1; o.ConfirmationAttemptedAt = now.AddMinutes(-6); });
+        var reserved = await SeedAsync(db, OrderStatus.Reserved, edit: o => { o.ConfirmationAttempts = 1; o.ConfirmationAttemptedAt = now.AddMinutes(-6); o.OwnerNotifiedAt = now; });
+        var paid = await SeedAsync(db, OrderStatus.Paid, edit: o => { o.ConfirmationAttempts = 1; o.ConfirmationAttemptedAt = now.AddMinutes(-6); o.OwnerNotifiedAt = now; });
         var others = new List<int>();
         foreach (var status in new[] { OrderStatus.Pending, OrderStatus.Failed, OrderStatus.Cancelled, OrderStatus.Refunded })
             others.Add(await SeedAsync(db, status, edit: o => { o.ConfirmationAttempts = 1; o.ConfirmationAttemptedAt = now.AddHours(-1); }));
 
-        var sent = await new OrderConfirmationRetry(db, Confirmation(db)).ResendMissingAsync(now, Ct);
+        var sent = await Worker(db).SweepAsync(now, Ct);
 
         Assert.Equal(2, sent);
         Assert.Equal(2, ToBuyer.Count);
@@ -241,25 +242,25 @@ public class OrderConfirmationTests(PostgresDatabase postgres) : TestBase
         Assert.NotNull((await OrderAsync(db, paid)).ConfirmationSentAt);
         foreach (var id in others) Assert.Null((await OrderAsync(db, id)).ConfirmationSentAt);
 
-        Assert.Equal(0, await new OrderConfirmationRetry(db, Confirmation(db)).ResendMissingAsync(now.AddDays(1), Ct));
+        Assert.Equal(0, await Worker(db).SweepAsync(now.AddDays(1), Ct));
         Assert.Equal(2, ToBuyer.Count);
     }
 
     [Fact]
-    public async Task Retry_WaitsForTheBackoff_AndTheFirstDelay_AndStopsAtTheCap()
+    public async Task Sweep_WaitsForTheBackoff_AndTheFirstDelay_AndStopsAtTheCap()
     {
         await using var db = await postgres.NewContextAsync();
         var now = DateTime.UtcNow;
         // Tried twice, the last try 9 minutes ago: the wait after two tries is 10 minutes.
-        var backingOff = await SeedAsync(db, edit: o => { o.ConfirmationAttempts = 2; o.ConfirmationAttemptedAt = now.AddMinutes(-9); });
+        var backingOff = await SeedAsync(db, edit: o => { o.ConfirmationAttempts = 2; o.ConfirmationAttemptedAt = now.AddMinutes(-9); o.OwnerNotifiedAt = now; });
         // Never tried, made 4 minutes ago: the first send may still be on its way.
-        var fresh = await SeedAsync(db, edit: o => o.CreatedAt = now.AddMinutes(-4));
-        var givenUp = await SeedAsync(db, edit: o => { o.ConfirmationAttempts = OrderConfirmation.MaxAttempts; o.ConfirmationAttemptedAt = now.AddDays(-2); });
+        var fresh = await SeedAsync(db, edit: o => { o.CreatedAt = now.AddMinutes(-4); o.OwnerNotifiedAt = now; });
+        var givenUp = await SeedAsync(db, edit: o => { o.ConfirmationAttempts = OrderConfirmation.MaxAttempts; o.ConfirmationAttemptedAt = now.AddDays(-2); o.OwnerNotifiedAt = now; });
 
-        Assert.Equal(0, await new OrderConfirmationRetry(db, Confirmation(db)).ResendMissingAsync(now, Ct));
+        Assert.Equal(0, await Worker(db).SweepAsync(now, Ct));
         Assert.Empty(_sent);
 
-        Assert.Equal(2, await new OrderConfirmationRetry(db, Confirmation(db)).ResendMissingAsync(now.AddMinutes(2), Ct));
+        Assert.Equal(2, await Worker(db).SweepAsync(now.AddMinutes(2), Ct));
         Assert.NotNull((await OrderAsync(db, backingOff)).ConfirmationSentAt);
         Assert.Equal(3, (await OrderAsync(db, backingOff)).ConfirmationAttempts);
         Assert.NotNull((await OrderAsync(db, fresh)).ConfirmationSentAt);

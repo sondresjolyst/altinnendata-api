@@ -24,6 +24,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
 
     private readonly Mock<IVippsClient> _vipps = new(MockBehavior.Strict);
     private readonly Mock<IOrderNotifier> _notifier = new();
+    private readonly NoticeRecorder _notices = new(postgres);
     private readonly ListLogger<AdminOrderDto> _log = new();
 
     /// <summary>
@@ -119,12 +120,12 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
             .ReturnsAsync(Payment(captured: captured, refunded: refunded));
 
     private Task<IResult> Capture(ApplicationDbContext db, int id) => AdminOrders.Capture(id, db, _vipps.Object, _log, Ct);
-    private Task<IResult> Cancel(ApplicationDbContext db, int id) => AdminOrders.Cancel(id, db, _vipps.Object, _notifier.Object, _log, Ct);
+    private Task<IResult> Cancel(ApplicationDbContext db, int id) => AdminOrders.Cancel(id, db, _vipps.Object, _notices.Queue, _log, Ct);
     /// <summary>A refund from an order page loaded now, unless <paramref name="expected"/> says what an older page showed.</summary>
     private async Task<IResult> Refund(ApplicationDbContext db, int id, int? amountInOre = null, int? expected = null)
     {
         expected ??= await db.Orders.AsNoTracking().Where(o => o.Id == id).Select(o => (int?)o.RefundedInOre).FirstOrDefaultAsync(Ct) ?? 0;
-        return await AdminOrders.Refund(id, new RefundRequest(amountInOre, expected), db, _vipps.Object, _notifier.Object, _log, Ct);
+        return await AdminOrders.Refund(id, new RefundRequest(amountInOre, expected), db, _vipps.Object, _notices.Queue, _log, Ct);
     }
 
     private async Task<Order> OrderAsync(ApplicationDbContext existing, int orderId)
@@ -350,6 +351,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(DateOnly.FromDateTime(DateTime.UtcNow), build.SoldOn);
         Assert.Null(build.HeldByOrderId);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -397,6 +399,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         AssertProblem(await Cancel(db, orderId), StatusCodes.Status409Conflict, "wrongStatus");
         _vipps.VerifyNoOtherCalls();
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -425,6 +428,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         AssertProblem(await Refund(db, orderId), StatusCodes.Status409Conflict, "wrongStatus");
         _vipps.VerifyNoOtherCalls();
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -436,6 +440,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         AssertProblem(await Refund(db, orderId), StatusCodes.Status409Conflict, "wrongStatus");
         _vipps.VerifyNoOtherCalls();
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -454,6 +459,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(["amountInOre"], problem.ProblemDetails.Errors.Keys);
         _vipps.VerifyNoOtherCalls();
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         var (_, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(300_000, order.RefundedInOre);
     }
@@ -485,8 +491,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.InRange(order.CancelledAt!.Value, before.AddSeconds(-1), DateTime.UtcNow.AddSeconds(1));
         Assert.Null(build.HeldByOrderId);
         Assert.Equal(adminTookTheBuild ? BuildAvailability.Reserved : BuildAvailability.Available, build.Availability);
-        _notifier.Verify(n => n.OrderCancelledAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], "BuyerCancelled");
     }
 
     [Fact]
@@ -507,8 +512,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.InRange(order.RefundedAt!.Value, before.AddSeconds(-1), DateTime.UtcNow.AddSeconds(1));
         Assert.Equal(BuildAvailability.Sold, build.Availability);
         Assert.Equal(new DateOnly(2026, 10, 1), build.SoldOn);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, Total, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], $"BuyerRefunded {Total}");
     }
 
     [Fact]
@@ -537,10 +541,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         _vipps.Verify(v => v.RefundPaymentAsync(Reference, 300_000, "refund-AID-000001-ABCDEF12-0", true, It.IsAny<CancellationToken>()), Times.Once);
         _vipps.Verify(v => v.RefundPaymentAsync(Reference, 400_000, "refund-AID-000001-ABCDEF12-300000", true, It.IsAny<CancellationToken>()), Times.Once);
         _vipps.Verify(v => v.RefundPaymentAsync(Reference, Total - 700_000, "refund-AID-000001-ABCDEF12-700000", true, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 400_000, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, Total - 700_000, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId, orderId, orderId], "BuyerRefunded 300000", "BuyerRefunded 400000", $"BuyerRefunded {Total - 700_000}");
         var (build, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Refunded, order.Status);
         Assert.Equal(BuildAvailability.Sold, build.Availability);
@@ -566,6 +567,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.Equal("Paid", dto.Status);
         Assert.Equal(0, dto.RefundedInOre);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         var (_, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(0, order.RefundedInOre);
     }
@@ -596,8 +598,8 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         var result = action switch
         {
             "capture" => await AdminOrders.Capture(orderId, db, vipps.Object, _log, Ct),
-            "cancel" => await AdminOrders.Cancel(orderId, db, vipps.Object, _notifier.Object, _log, Ct),
-            _ => await AdminOrders.Refund(orderId, new RefundRequest(null, 0), db, vipps.Object, _notifier.Object, _log, Ct)
+            "cancel" => await AdminOrders.Cancel(orderId, db, vipps.Object, _notices.Queue, _log, Ct),
+            _ => await AdminOrders.Refund(orderId, new RefundRequest(null, 0), db, vipps.Object, _notices.Queue, _log, Ct)
         };
 
         AssertProblem(result, StatusCodes.Status502BadGateway, "paymentProviderUnavailable");
@@ -625,6 +627,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(orderBefore.Status, order.Status);
         Assert.Equal(buildBefore.Version, build.Version);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -655,13 +658,14 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(0, cleared.RefundedInOre);
         Assert.Equal(OrderStatus.Paid, cleared.Status);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
 
         db.ChangeTracker.Clear();
         SetupRefund(amount: 200_000);
         var other = AssertOk(await Refund(db, orderId, 200_000));
 
         Assert.Equal(200_000, other.RefundedInOre);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 200_000, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId], "BuyerRefunded 200000");
     }
 
     [Fact]
@@ -677,8 +681,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
 
         Assert.Equal("Paid", dto.Status);
         Assert.Equal(300_000, dto.RefundedInOre);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], "BuyerRefunded 300000");
         var order = await OrderAsync(db, orderId);
         Assert.Equal(300_000, order.RefundedInOre);
         Assert.Null(order.PendingRefundKey);
@@ -735,7 +738,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
 
         foreach (var req in new RefundRequest?[] { null, new(300_000, null) })
         {
-            var problem = Assert.IsType<ValidationProblem>(await AdminOrders.Refund(orderId, req, db, _vipps.Object, _notifier.Object, _log, Ct));
+            var problem = Assert.IsType<ValidationProblem>(await AdminOrders.Refund(orderId, req, db, _vipps.Object, _notices.Queue, _log, Ct));
             Assert.Equal(["expectedRefundedInOre"], problem.ProblemDetails.Errors.Keys);
         }
         _vipps.VerifyNoOtherCalls();
@@ -754,7 +757,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         SetupGetPayment(refunded: 300_000);
         await using (var other = postgres.NewContextOn(db))
         {
-            var outcome = await new ShopWebhookHandler(other, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance)
+            var outcome = await new ShopWebhookHandler(other, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance)
                 .HandleAsync(Delivery("REFUNDED", 300_000), Ct);
             Assert.NotNull(outcome.AfterCommit);
             await other.SaveChangesAsync(Ct);
@@ -784,8 +787,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         AssertProblem(await Refund(db, orderId, 300_000, expected: 0), StatusCodes.Status409Conflict, "refundChanged");
 
         _vipps.Verify(v => v.RefundPaymentAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], "BuyerRefunded 300000");
         Assert.Equal(300_000, (await OrderAsync(db, orderId)).RefundedInOre);
     }
 
@@ -816,7 +818,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
 
         Assert.Equal(300_000, same.RefundedInOre);
         _vipps.Verify(v => v.RefundPaymentAsync(Reference, 300_000, $"refund-{Reference}-0", true, It.IsAny<CancellationToken>()), Times.Exactly(2));
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId], "BuyerRefunded 300000");
         var done = await OrderAsync(db, orderId);
         Assert.Null(done.PendingRefundKey);
         Assert.Null(done.PendingRefundInOre);
@@ -929,6 +931,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
 
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains($"refunded {Total} øre") && e.Message.Contains("Cancelled"));
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -950,8 +953,8 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         var result = action switch
         {
             "capture" => await AdminOrders.Capture(orderId, db, _vipps.Object, _log, aborted.Token),
-            "cancel" => await AdminOrders.Cancel(orderId, db, _vipps.Object, _notifier.Object, _log, aborted.Token),
-            _ => await AdminOrders.Refund(orderId, new RefundRequest(null, 0), db, _vipps.Object, _notifier.Object, _log, aborted.Token)
+            "cancel" => await AdminOrders.Cancel(orderId, db, _vipps.Object, _notices.Queue, _log, aborted.Token),
+            _ => await AdminOrders.Refund(orderId, new RefundRequest(null, 0), db, _vipps.Object, _notices.Queue, _log, aborted.Token)
         };
 
         var expected = action switch { "capture" => "Paid", "cancel" => "Cancelled", _ => "Refunded" };
@@ -959,10 +962,11 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         await using var fresh = postgres.NewContextOn(db);
         Assert.Equal(expected, (await fresh.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, Ct)).Status.ToString());
         if (action == "cancel")
-            _notifier.Verify(n => n.OrderCancelledAsync(orderId, It.Is<CancellationToken>(t => !t.CanBeCanceled)), Times.Once);
-        if (action == "refund")
-            _notifier.Verify(n => n.OrderRefundedAsync(orderId, Total, It.Is<CancellationToken>(t => !t.CanBeCanceled)), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+            await _notices.AssertAsync(db, [orderId], "BuyerCancelled");
+        else if (action == "refund")
+            await _notices.AssertAsync(db, [orderId], $"BuyerRefunded {Total}");
+        else
+            await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -1026,6 +1030,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         AssertProblem(await Cancel(admin, orderId), StatusCodes.Status409Conflict, "wrongStatus");
         _vipps.VerifyNoOtherCalls();
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -1033,7 +1038,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
     {
         await using var db = await postgres.NewContextAsync();
         var (buildId, orderId) = await SeedAsync(db);
-        var webhookNotifier = new Mock<IOrderNotifier>();
+        var webhookNotices = new NoticeRecorder(postgres);
         _vipps.Setup(v => v.CancelPaymentAsync(Reference, "cancel-" + Reference, true, It.IsAny<CancellationToken>()))
             .Returns(async () =>
             {
@@ -1048,7 +1053,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
                     },
                     IsTest = true, EventKey = "cancel-event", Slot = ShopVipps.Slot
                 };
-                var outcome = await new ShopWebhookHandler(hook, _vipps.Object, webhookNotifier.Object, new ListLogger<ShopWebhookHandler>())
+                var outcome = await new ShopWebhookHandler(hook, _vipps.Object, webhookNotices.Queue, new ListLogger<ShopWebhookHandler>())
                     .HandleAsync(delivery, Ct);
                 await hook.SaveChangesAsync(Ct);
                 await outcome.AfterCommit!(Ct);
@@ -1062,9 +1067,8 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         var (build, _) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(BuildAvailability.Available, build.Availability);
         Assert.Null(build.HeldByOrderId);
-        webhookNotifier.Verify(n => n.OrderCancelledAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
-        webhookNotifier.VerifyNoOtherCalls();
-        _notifier.VerifyNoOtherCalls();
+        await webhookNotices.AssertAsync(db, [orderId], "BuyerCancelled");
+        await _notices.AssertAsync(db, [], "BuyerCancelled");
     }
 
     [Fact]
@@ -1087,6 +1091,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         var (build, _) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(BuildAvailability.Available, build.Availability);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -1111,6 +1116,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.Equal("Refunded", dto.Status);
         Assert.Equal(WebhookTime, dto.RefundedAt);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -1132,6 +1138,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         var (_, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(300_000, order.RefundedInOre);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         Assert.Empty(dto.Refunds);
     }
 
@@ -1147,13 +1154,12 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         await using var other = postgres.NewContextOn(db);
         var delivery = Delivery("REFUNDED");
         delivery = delivery with { Event = delivery.Event with { Amount = new VippsWebhookAmount { Value = 300_000, Currency = "NOK" } } };
-        var outcome = await new ShopWebhookHandler(other, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance)
+        var outcome = await new ShopWebhookHandler(other, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance)
             .HandleAsync(delivery, Ct);
 
         Assert.Equal(VippsWebhookOutcomeKind.Applied, outcome.Kind);
         Assert.Null(outcome.AfterCommit);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], "BuyerRefunded 300000");
     }
 
     [Theory]
@@ -1169,16 +1175,15 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
 
         AssertOk(webhook == "REFUNDED" ? await Refund(db, orderId) : await Cancel(db, orderId));
         await using var other = postgres.NewContextOn(db);
-        var outcome = await new ShopWebhookHandler(other, _vipps.Object, _notifier.Object, NullLogger<ShopWebhookHandler>.Instance)
+        var outcome = await new ShopWebhookHandler(other, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance)
             .HandleAsync(Delivery(webhook), Ct);
 
         Assert.Equal(VippsWebhookOutcomeKind.Applied, outcome.Kind);
         Assert.Null(outcome.AfterCommit);
         if (webhook == "REFUNDED")
-            _notifier.Verify(n => n.OrderRefundedAsync(orderId, Total, It.IsAny<CancellationToken>()), Times.Once);
+            await _notices.AssertAsync(db, [orderId], $"BuyerRefunded {Total}");
         else
-            _notifier.Verify(n => n.OrderCancelledAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+            await _notices.AssertAsync(db, [orderId], "BuyerCancelled");
     }
 
     [Fact]
@@ -1290,6 +1295,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Paid, order.Status);
         Assert.Equal("refund-AID-000001-ABCDEF12-0", order.PendingRefundKey);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -1314,6 +1320,7 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
 
         Assert.Null((await OrderAsync(db, id)).ShippedAt);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     /// <summary>A context on the same database that runs <paramref name="beforeFirstSave"/> once, just before its first save.</summary>

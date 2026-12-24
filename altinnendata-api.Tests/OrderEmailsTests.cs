@@ -408,7 +408,7 @@ public class OrderEmailsTests : TestBase
     }
 
     [Fact]
-    public async Task Notifier_CancelledAndRefunded_EmailTheBuyer()
+    public async Task Notifier_Shipped_EmailsTheBuyer()
     {
         await using var db = CreateDbContext();
         var order = NewOrder();
@@ -420,14 +420,11 @@ public class OrderEmailsTests : TestBase
         email.Setup(e => e.SendAsync(It.IsAny<EmailMessage>(), It.IsAny<CancellationToken>()))
             .Callback<EmailMessage, CancellationToken>((m, _) => sent.Add(m))
             .ReturnsAsync(new EmailResult(true));
-        var notifier = new OrderNotifier(db, email.Object, null!, Config(), NullLogger<OrderNotifier>.Instance);
-
-        await notifier.OrderCancelledAsync(order.Id, TestContext.Current.CancellationToken);
-        await notifier.OrderRefundedAsync(order.Id, 300_000, TestContext.Current.CancellationToken);
+        var notifier = new OrderNotifier(db, email.Object, Config(), NullLogger<OrderNotifier>.Instance);
 
         await notifier.OrderShippedAsync(order.Id, TestContext.Current.CancellationToken);
-        Assert.Equal(["Ordre AID-000001-ABCDEF12 er kansellert", "Vi har betalt tilbake 3 000,00 kr for ordre AID-000001-ABCDEF12",
-            "Ordren din er sendt AID-000001-ABCDEF12"], sent.Select(m => m.Subject));
+
+        Assert.Equal(["Ordren din er sendt AID-000001-ABCDEF12"], sent.Select(m => m.Subject));
         Assert.All(sent, m => Assert.Equal("ola@kunde.no", m.To));
     }
 
@@ -555,27 +552,5 @@ public class OrderEmailsTests : TestBase
         Assert.Contains(text, msg.HtmlBody);
         Assert.Contains(number, msg.HtmlBody);
         Assert.Contains($"{org} 938 433 240 Foretaksregisteret", msg.HtmlBody);
-    }
-
-    [Fact]
-    public async Task Notifier_ReservationEnded_EmailsTheOwnerThenTheBuyer()
-    {
-        await using var db = CreateDbContext();
-        var order = NewOrder();
-        order.Id = 0;
-        db.Orders.Add(order);
-        db.AppSettings.Add(new AppSettings { ContactRecipientEmail = "shop@altinnendata.no" });
-        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        var sent = new List<EmailMessage>();
-        var email = new Mock<IEmailSender>();
-        email.Setup(e => e.SendAsync(It.IsAny<EmailMessage>(), It.IsAny<CancellationToken>()))
-            .Callback<EmailMessage, CancellationToken>((m, _) => sent.Add(m))
-            .ReturnsAsync(new EmailResult(true));
-        var notifier = new OrderNotifier(db, email.Object, null!, Config(), NullLogger<OrderNotifier>.Instance);
-
-        await notifier.ReservationEndedAsync(order.Id, "EXPIRED", TestContext.Current.CancellationToken);
-
-        Assert.Equal(["shop@altinnendata.no", "ola@kunde.no"], sent.Select(m => m.To));
-        Assert.Contains("(EXPIRED)", sent[0].HtmlBody);
     }
 }

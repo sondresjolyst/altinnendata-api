@@ -84,7 +84,7 @@ namespace altinnendata_api.Features.Shop
             return TypedResults.Ok(await AdminOrderDto.LoadAsync(db, fresh, CancellationToken.None));
         }
 
-        public static async Task<IResult> Cancel(int id, ApplicationDbContext db, IVippsClient vipps, IOrderNotifier notifier, ILogger<AdminOrderDto> log, CancellationToken ct)
+        public static async Task<IResult> Cancel(int id, ApplicationDbContext db, IVippsClient vipps, OrderNoticeQueue notices, ILogger<AdminOrderDto> log, CancellationToken ct)
         {
             var order = await db.Orders.FirstOrDefaultAsync(o => o.Id == id, ct);
             if (order == null) return TypedResults.NotFound();
@@ -114,10 +114,11 @@ namespace altinnendata_api.Features.Shop
                 o.Status = OrderStatus.Cancelled;
                 o.CancelledAt = DateTime.UtcNow;
                 if (build != null) BuildHold.Release(build, o.Id);
+                o.Notices.Add(new OrderNotice { OrderId = o.Id, Kind = OrderNoticeKind.BuyerCancelled });
             }, CancellationToken.None);
 
             if (saved == Saved.Moved) return WrongStatus(fresh, "The order changed while it was being cancelled.");
-            if (saved == Saved.Applied) await notifier.OrderCancelledAsync(fresh.Id, CancellationToken.None);
+            if (saved == Saved.Applied) notices.Nudge(fresh.Id);
 
             log.LogInformation("Order {OrderId} cancelled by an admin", fresh.Id);
             return TypedResults.Ok(await AdminOrderDto.LoadAsync(db, fresh, CancellationToken.None));
@@ -195,7 +196,7 @@ namespace altinnendata_api.Features.Shop
         private static IResult BuildNotHeld() =>
             ShopProblems.Code(StatusCodes.Status409Conflict, "buildNotHeld", "The order no longer holds the build.");
 
-        public static async Task<IResult> Refund(int id, RefundRequest? req, ApplicationDbContext db, IVippsClient vipps, IOrderNotifier notifier, ILogger<AdminOrderDto> log, CancellationToken ct)
+        public static async Task<IResult> Refund(int id, RefundRequest? req, ApplicationDbContext db, IVippsClient vipps, OrderNoticeQueue notices, ILogger<AdminOrderDto> log, CancellationToken ct)
         {
             if (req?.ExpectedRefundedInOre is not int expected)
                 return TypedResults.ValidationProblem(new Dictionary<string, string[]>
@@ -259,8 +260,7 @@ namespace altinnendata_api.Features.Shop
                 return WrongStatus(fresh, "The order changed while it was being refunded.");
             }
 
-            if (saved == Saved.Applied && refundedNow > 0)
-                await notifier.OrderRefundedAsync(fresh.Id, refundedNow, CancellationToken.None);
+            if (saved == Saved.Applied && refundedNow > 0) notices.Nudge(fresh.Id);
 
             log.LogInformation("Admin refund of {Amount} øre on order {OrderId}, {Refunded} of {Captured} øre refunded, the order is {Status}",
                 amount, fresh.Id, fresh.RefundedInOre, fresh.CapturedInOre, fresh.Status);

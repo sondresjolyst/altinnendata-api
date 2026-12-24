@@ -146,6 +146,38 @@ namespace altinnendata_api.Features.Shop
             return new EmailMessage(s.ContactRecipientEmail, subject, html);
         }
 
+        /// <summary>
+        /// Tells the owner that an email about the order used all its tries without going out, and what to do
+        /// instead. <paramref name="email"/> names it as <see cref="OrderNotice.KindOfGaveUpOn"/> does.
+        /// </summary>
+        public static EmailMessage OwnerEmailNotSent(Order o, string email, AppSettings s, IConfiguration config)
+        {
+            var (name, what, then) = email switch
+            {
+                OrderNotice.ConfirmationGaveUpOn => ("ordrebekreftelsen", "ordrebekreftelsen til kjøperen",
+                    "Send kjøperen ordrebekreftelsen, vilkårene og angrerettskjemaet selv."),
+                OrderNotice.OwnerNewOrderGaveUpOn => ("varselet om ny ordre", "varselet om den til deg", "Du har fått en ny ordre."),
+                nameof(OrderNoticeKind.BuyerCancelled) => ("beskjeden om kansellering",
+                    "beskjeden til kjøperen om at ordren er kansellert", "Gi kjøperen beskjed selv."),
+                nameof(OrderNoticeKind.BuyerRefunded) => ("beskjeden om tilbakebetaling",
+                    "beskjeden til kjøperen om tilbakebetalingen", "Gi kjøperen beskjed selv."),
+                nameof(OrderNoticeKind.BuyerReservationEnded) => ("beskjeden om opphevet reservasjon",
+                    "beskjeden til kjøperen om at reservasjonen i Vipps er opphevet", "Gi kjøperen beskjed selv."),
+                _ => ("varselet om opphevet reservasjon", "varselet om dette til deg",
+                    "Reservasjonen i Vipps er opphevet.")
+            };
+            var subject = $"Ordre {o.Reference}: {name} ble ikke sendt";
+            var body = new StringBuilder();
+            var tried = $"<p>Butikken prøvde i sju dager å sende {what}.</p>";
+            // An email to the owner is what they missed, so that fact comes first. For the buyer's, the step comes after.
+            body.Append(email is OrderNotice.OwnerNewOrderGaveUpOn or nameof(OrderNoticeKind.OwnerReservationEnded)
+                ? $"<p>{then}</p>{tried}"
+                : $"{tried}<p>{then}</p>");
+            body.Append(OwnerFacts(o));
+            var html = BrandedEmail.Html(s, true, "E-post ikke sendt", subject, body.ToString(), AdminButton(o, config));
+            return new EmailMessage(s.ContactRecipientEmail, subject, html);
+        }
+
         /// <summary>The order is on its way, or ready for pickup. Says nothing about when the money is taken.</summary>
         public static EmailMessage BuyerShipped(Order o, AppSettings s)
         {

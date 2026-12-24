@@ -54,6 +54,7 @@ namespace altinnendata_api.Models
         public DbSet<Enquiry> Enquiries { get; set; }
         public DbSet<OutsideSalesMonth> OutsideSalesMonths { get; set; }
         public DbSet<OrderRefund> OrderRefunds { get; set; }
+        public DbSet<OrderNotice> OrderNotices { get; set; }
         public DbSet<OrderPayment> OrderPayments { get; set; }
         public DbSet<VippsProcessedWebhookEvent> ProcessedWebhookEvents { get; set; }
         public DbSet<DataProtectionKey> DataProtectionKeys { get; set; }
@@ -169,6 +170,21 @@ namespace altinnendata_api.Models
                     .WithOne()
                     .HasForeignKey(r => r.OrderId)
                     .OnDelete(DeleteBehavior.Cascade);
+
+                order.HasMany(o => o.Notices)
+                    .WithOne()
+                    .HasForeignKey(n => n.OrderId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<OrderNotice>(notice =>
+            {
+                notice.Property(n => n.Kind).HasConversion<string>().HasMaxLength(30);
+                notice.Property(n => n.VippsEvent).HasMaxLength(20);
+                notice.Property(n => n.GaveUpOn).HasMaxLength(60);
+                notice.HasIndex(n => n.OrderId);
+                // The owner hears once about each email that used all its tries.
+                notice.HasIndex(n => new { n.OrderId, n.GaveUpOn }).IsUnique();
             });
 
             modelBuilder.Entity<OrderPayment>(payment =>

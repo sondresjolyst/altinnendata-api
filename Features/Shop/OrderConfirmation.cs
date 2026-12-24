@@ -14,8 +14,11 @@ namespace altinnendata_api.Features.Shop
     /// </summary>
     public class OrderConfirmation(ApplicationDbContext db, IEmailSender email, IPdfRenderer pdf, IConfiguration config, ILogger<OrderConfirmation> log)
     {
-        /// <summary>How many tries a confirmation gets, the first one included.</summary>
-        public const int MaxAttempts = 8;
+        /// <summary>
+        /// How many tries an order email gets, the first one included. With the backoff of
+        /// <see cref="OrderNoticeWorker.Backoff"/> that is about 7 days, so a Brevo outage over a weekend is covered.
+        /// </summary>
+        public const int MaxAttempts = 34;
 
         /// <summary>
         /// Tries once to send the confirmation of order <paramref name="orderId"/>, if it is still unsent and has had
@@ -25,7 +28,8 @@ namespace altinnendata_api.Features.Shop
         {
             var now = DateTime.UtcNow;
             var claimed = await db.Orders
-                .Where(o => o.Id == orderId && o.AnonymisedAt == null && o.ConfirmationSentAt == null && o.ConfirmationAttempts == attemptsSeen)
+                .Where(o => o.Id == orderId && o.AnonymisedAt == null && o.ConfirmationSentAt == null && o.ConfirmationAttempts == attemptsSeen
+                    && (o.Status == OrderStatus.Reserved || o.Status == OrderStatus.Paid))
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(o => o.ConfirmationAttempts, attemptsSeen + 1)
                     .SetProperty(o => o.ConfirmationAttemptedAt, now), ct);
@@ -97,62 +101,6 @@ namespace altinnendata_api.Features.Shop
             else
                 log.LogError(ex, "The order confirmation of order {OrderId} failed on try {Attempt}, {Reason}. It is retried later.",
                     order.Id, attempt, reason);
-        }
-    }
-
-    /// <summary>Finds the reserved and paid orders whose confirmation did not go out, and tries again with backoff.</summary>
-    public class OrderConfirmationRetry(ApplicationDbContext db, OrderConfirmation confirmation)
-    {
-        /// <summary>How long after checkout an order that was never tried counts as missed.</summary>
-        public static readonly TimeSpan FirstDelay = TimeSpan.FromMinutes(5);
-
-        /// <summary>The wait after try <paramref name="attempts"/> before the next one: 5, 10, 20 minutes and so on.</summary>
-        public static TimeSpan Backoff(int attempts) => TimeSpan.FromMinutes(5 * Math.Pow(2, Math.Max(0, attempts - 1)));
-
-        public async Task<int> ResendMissingAsync(DateTime now, CancellationToken ct)
-        {
-            var candidates = await db.Orders.AsNoTracking()
-                .Where(o => (o.Status == OrderStatus.Reserved || o.Status == OrderStatus.Paid)
-                    && o.AnonymisedAt == null && o.ConfirmationSentAt == null && o.ConfirmationAttempts < OrderConfirmation.MaxAttempts)
-                .Select(o => new { o.Id, o.ConfirmationAttempts, o.ConfirmationAttemptedAt, o.CreatedAt })
-                .ToListAsync(ct);
-
-            var sent = 0;
-            foreach (var o in candidates)
-            {
-                var due = o.ConfirmationAttempts == 0 || o.ConfirmationAttemptedAt == null
-                    ? o.CreatedAt <= now - FirstDelay
-                    : o.ConfirmationAttemptedAt.Value + Backoff(o.ConfirmationAttempts) <= now;
-                if (due && await confirmation.TrySendAsync(o.Id, o.ConfirmationAttempts, ct)) sent++;
-            }
-            return sent;
-        }
-    }
-
-    /// <summary>Runs <see cref="OrderConfirmationRetry"/> every five minutes, so every order ends up with its confirmation.</summary>
-    public class OrderConfirmationRetryService(IServiceScopeFactory scopes, ILogger<OrderConfirmationRetryService> log) : BackgroundService
-    {
-        private static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
-
-        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-        {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                // The first pass waits too, so a fresh start does not race the confirmations it is sending.
-                await Task.Delay(Interval, stoppingToken).ContinueWith(_ => { }, CancellationToken.None);
-                if (stoppingToken.IsCancellationRequested) return;
-                try
-                {
-                    using var scope = scopes.CreateScope();
-                    var sent = await scope.ServiceProvider.GetRequiredService<OrderConfirmationRetry>().ResendMissingAsync(DateTime.UtcNow, stoppingToken);
-                    if (sent > 0) log.LogInformation("Sent {Count} order confirmations that had failed", sent);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
-                catch (Exception ex)
-                {
-                    log.LogError(ex, "The order confirmation retry failed");
-                }
-            }
         }
     }
 }

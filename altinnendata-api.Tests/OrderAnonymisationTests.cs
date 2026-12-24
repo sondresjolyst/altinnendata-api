@@ -303,8 +303,8 @@ public class OrderAnonymisationTests : TestBase
         var log = new ListLogger<AdminOrderDto>();
 
         AssertAnonymised(await AdminOrders.Capture(reserved.Id, db, vipps.Object, log, Ct));
-        AssertAnonymised(await AdminOrders.Cancel(reserved.Id, db, vipps.Object, notifier.Object, log, Ct));
-        AssertAnonymised(await AdminOrders.Refund(paid.Id, new RefundRequest(null, 0), db, vipps.Object, notifier.Object, log, Ct));
+        AssertAnonymised(await AdminOrders.Cancel(reserved.Id, db, vipps.Object, new OrderNoticeQueue(), log, Ct));
+        AssertAnonymised(await AdminOrders.Refund(paid.Id, new RefundRequest(null, 0), db, vipps.Object, new OrderNoticeQueue(), log, Ct));
         AssertAnonymised(await AdminOrders.MarkShipped(paid.Id, null, db, notifier.Object, log, Ct));
     }
 
@@ -330,10 +330,8 @@ public class OrderAnonymisationTests : TestBase
         await OrderAnonymisation.AnonymiseAsync(db, FirstDue, Ct);
         var email = new Mock<IEmailSender>(MockBehavior.Strict);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
-        var notifier = new OrderNotifier(db, email.Object, null!, config, NullLogger<OrderNotifier>.Instance);
+        var notifier = new OrderNotifier(db, email.Object, config, NullLogger<OrderNotifier>.Instance);
 
-        await notifier.OrderCancelledAsync(order.Id, Ct);
-        await notifier.OrderRefundedAsync(order.Id, 100, Ct);
         await notifier.OrderShippedAsync(order.Id, Ct);
 
         email.VerifyNoOtherCalls();
