@@ -92,6 +92,14 @@ namespace altinnendata_api.Models.Shop
         public int ConfirmationAttempts { get; set; }
         public DateTime? ConfirmationAttemptedAt { get; set; }
 
+        /// <summary>When the owner's new order email was accepted for sending, how many times it was tried, and when last.</summary>
+        public DateTime? OwnerNotifiedAt { get; set; }
+        public int OwnerNotifyAttempts { get; set; }
+        public DateTime? OwnerNotifyAttemptedAt { get; set; }
+
+        /// <summary>The emails about later changes to the order, sent in the background. Deleted with the order.</summary>
+        public ICollection<OrderNotice> Notices { get; set; } = [];
+
         /// <summary>When the admin marked the order as sent or ready for pickup, with the note for the buyer.</summary>
         public DateTime? ShippedAt { get; set; }
         public string? ShippingNote { get; set; }

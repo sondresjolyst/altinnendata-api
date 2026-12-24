@@ -23,6 +23,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
 
     private readonly Mock<IVippsClient> _vipps = new(MockBehavior.Strict);
     private readonly Mock<IOrderNotifier> _notifier = new();
+    private readonly NoticeRecorder _notices = new(postgres);
     private readonly ListLogger<ShopPaymentPolling> _log = new();
 
     private static string Ref(int n) => $"AID-{n:D6}-POLL0000";
@@ -79,7 +80,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(existing.Database.GetConnectionString());
         if (interceptor != null) options.AddInterceptors(interceptor);
         await using var db = new ApplicationDbContext(options.Options);
-        var handler = new ShopWebhookHandler(db, _vipps.Object, _notifier.Object, new ListLogger<ShopWebhookHandler>());
+        var handler = new ShopWebhookHandler(db, _vipps.Object, _notices.Queue, new ListLogger<ShopWebhookHandler>());
         return await new ShopPaymentPolling(db, _vipps.Object, handler, _notifier.Object, _log).RunAsync(afterId, Now, Ct);
     }
 
@@ -105,8 +106,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.NotNull(order.AuthorizedAt);
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
-        _notifier.Verify(n => n.OrderReservedAsync(orderId, CancellationToken.None), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId]);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("AUTHORIZED"));
     }
 
@@ -126,6 +126,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Null(order.AuthorizedAt);
         Assert.Equal(orderId, build.HeldByOrderId);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -169,6 +170,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
 
         _vipps.VerifyNoOtherCalls();
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -204,8 +206,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.NotNull(order.ReservationEndedAt);
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
-        _notifier.Verify(n => n.ReservationEndedAsync(orderId, state, CancellationToken.None), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], $"OwnerReservationEnded {state}", "BuyerReservationEnded");
     }
 
     [Fact]
@@ -223,6 +224,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Null(build.HeldByOrderId);
         Assert.Equal(BuildAvailability.Available, build.Availability);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -238,6 +240,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Pending, order.Status);
         Assert.Equal(orderId, build.HeldByOrderId);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -255,6 +258,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(BuildAvailability.Sold, build.Availability);
         Assert.Null(build.HeldByOrderId);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -273,9 +277,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(300_000, refund.AmountInOre);
         Assert.Equal(RefundSource.Polling, refund.Source);
         Assert.StartsWith("poll:", refund.IdempotencyKey);
-        _notifier.Verify(n => n.OrderReservedAsync(orderId, CancellationToken.None), Times.Once);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, CancellationToken.None), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId, orderId], "BuyerRefunded 300000");
     }
 
     [Fact]
@@ -290,8 +292,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         var (build, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Cancelled, order.Status);
         Assert.Equal(orderId, build.HeldByOrderId);
-        _notifier.Verify(n => n.ReservationEndedAsync(orderId, "CANCELLED", CancellationToken.None), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], "OwnerReservationEnded CANCELLED", "BuyerReservationEnded");
     }
 
     [Fact]
@@ -308,8 +309,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Cancelled, order.Status);
         Assert.Null(build.HeldByOrderId);
         Assert.Equal(BuildAvailability.Available, build.Availability);
-        _notifier.Verify(n => n.OrderCancelledAsync(orderId, CancellationToken.None), Times.Once);
-        _notifier.VerifyNoOtherCalls();
+        await _notices.AssertAsync(db, [orderId], "BuyerCancelled");
     }
 
     [Fact]
@@ -334,6 +334,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         var (_, saved) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Reserved, saved.Status);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("changed while"));
     }
 
@@ -349,6 +350,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
 
         Assert.Equal(OrderStatus.Pending, (await ReloadAsync(db, buildId, orderId)).Order.Status);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("database aborted"));
         Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("changed while"));
 
@@ -430,6 +432,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Null(build.HeldByOrderId);
         Assert.Equal("EXPIRED", await PaymentStateAsync(db, orderId));
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         _vipps.Verify(v => v.GetPaymentAsync(It.IsAny<string>(), It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Once);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("ended as expired"));
     }
@@ -473,6 +476,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Contains($"{ShopPaymentPolling.MostUnknownPerRun + 1} payment references", error.Message);
         Assert.Contains("check the Vipps merchant serial number and keys", error.Message);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
 
         // A lasting wrong merchant never ends them. Each run reads them again and logs the error once.
         await RunAsync(db);
@@ -497,7 +501,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         await RunAsync(db);
 
         Assert.Equal(OrderStatus.Reserved, await StatusAsync(db, paid));
-        _notifier.Verify(n => n.OrderReservedAsync(paid, CancellationToken.None), Times.Once);
+        await _notices.AssertAsync(db, [paid]);
         foreach (var id in unknown) Assert.Equal(OrderStatus.Pending, await StatusAsync(db, id));
         Assert.Single(_log.Entries, e => e.Level == LogLevel.Error);
     }
@@ -525,6 +529,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("changed while"));
     }
 
@@ -567,6 +572,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Equal(OrderPayment.Created, await PaymentStateAsync(db, orderId));
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("check the Vipps address"));
     }
 
@@ -595,6 +601,7 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Reserved, order.Status);
         Assert.Equal(orderId, build.HeldByOrderId);
         _notifier.VerifyNoOtherCalls();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -654,28 +661,11 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
         var (_, second) = await SeedAsync(db, 2, OrderStatus.Reserved);
         VippsShows(1, "AUTHORIZED");
         // The second order is paid by the admin while the first one is handled.
-        _notifier.Setup(n => n.OrderReservedAsync(first, It.IsAny<CancellationToken>()))
-            .Returns(() => db.Orders.Where(o => o.Id == second).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, OrderStatus.Paid), Ct));
+        var admin = new AfterFirstSave(() => db.Orders.Where(o => o.Id == second).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, OrderStatus.Paid), Ct));
 
-        Assert.Equal(0, await RunAsync(db));
+        Assert.Equal(0, await RunAsync(db, interceptor: admin));
 
         _vipps.Verify(v => v.GetPaymentAsync(Ref(2), It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task AFailedEmail_IsLogged_AndTheRunGoesOn()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var (_, first) = await SeedAsync(db, 1, OrderStatus.Pending);
-        var (_, second) = await SeedAsync(db, 2, OrderStatus.Pending);
-        VippsShows(1, "AUTHORIZED");
-        VippsShows(2, "AUTHORIZED");
-        _notifier.Setup(n => n.OrderReservedAsync(first, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("smtp"));
-
-        await RunAsync(db);
-
-        Assert.Equal(OrderStatus.Reserved, (await db.Orders.AsNoTracking().SingleAsync(o => o.Id == second, Ct)).Status);
-        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("emails"));
     }
 
     public static TheoryData<string, int, int, int, string[]> Payments => new()
@@ -744,5 +734,17 @@ public class ShopPaymentPollingTests(PostgresDatabase postgres) : TestBase
             }
             return result;
         }
+    }
+}
+
+/// <summary>Runs <paramref name="change"/> once, right after the first save of a context.</summary>
+internal sealed class AfterFirstSave(Func<Task> change) : SaveChangesInterceptor
+{
+    private int _ran;
+
+    public override async ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        if (Interlocked.Exchange(ref _ran, 1) == 0) await change();
+        return result;
     }
 }

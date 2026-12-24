@@ -205,7 +205,7 @@ namespace altinnendata_api.Features.Shop
             db.ChangeTracker.Clear();
         }
 
-        /// <summary>Applies and saves one change, then sends its emails. Returns false when nothing more should be applied.</summary>
+        /// <summary>Applies and saves one change, then nudges its emails. Returns false when nothing more should be applied.</summary>
         private async Task<bool> ApplyAsync(Order order, PaymentChange change, VippsPayment? payment, CancellationToken ct)
         {
             var outcome = await handler.ApplyAsync(order, change, payment, ct);

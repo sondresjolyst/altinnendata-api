@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261223140312_TrackPageSectionImages";
+    public override string LastMigrationId => "20261224104943_AddOrderNotices";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1914,6 +1914,15 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime?>("MetaEventSentAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<DateTime?>("OwnerNotifiedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("OwnerNotifyAttemptedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("OwnerNotifyAttempts")
+                    .HasColumnType("integer");
+
                 b.Property<DateTime?>("PaymentLinkExpiresAt")
                     .HasColumnType("timestamp with time zone");
 
@@ -2064,6 +2073,48 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("Orders");
+            });
+
+        modelBuilder.Entity("altinnendata_api.Models.Shop.OrderNotice", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int?>("AmountInOre")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime?>("AttemptedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Kind")
+                    .IsRequired()
+                    .HasMaxLength(30)
+                    .HasColumnType("character varying(30)");
+
+                b.Property<int>("OrderId")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime?>("SentAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("VippsEvent")
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OrderId");
+
+                b.ToTable("OrderNotices");
             });
 
         modelBuilder.Entity("altinnendata_api.Models.Shop.OrderPayment", b =>
@@ -2661,6 +2712,15 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("PcBuild");
             });
 
+        modelBuilder.Entity("altinnendata_api.Models.Shop.OrderNotice", b =>
+            {
+                b.HasOne("altinnendata_api.Models.Shop.Order", null)
+                    .WithMany("Notices")
+                    .HasForeignKey("OrderId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
         modelBuilder.Entity("altinnendata_api.Models.Shop.OrderPayment", b =>
             {
                 b.HasOne("altinnendata_api.Models.Shop.Order", null)
@@ -2756,6 +2816,8 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("altinnendata_api.Models.Shop.Order", b =>
             {
+                b.Navigation("Notices");
+
                 b.Navigation("Payments");
 
                 b.Navigation("Refunds");

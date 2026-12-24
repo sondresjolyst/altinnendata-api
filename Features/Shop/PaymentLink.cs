@@ -39,7 +39,7 @@ namespace altinnendata_api.Features.Shop
 
         /// <summary>
         /// A payment from the link was authorized: the order is reserved again, the link is used up, and the buyer gets
-        /// an order confirmation as for a new order.
+        /// an order confirmation as for a new order, and the owner hears as for a new order.
         /// </summary>
         public static void Authorized(Order order, DateTime at)
         {
@@ -50,6 +50,9 @@ namespace altinnendata_api.Features.Shop
             order.ConfirmationSentAt = null;
             order.ConfirmationAttempts = 0;
             order.ConfirmationAttemptedAt = null;
+            order.OwnerNotifiedAt = null;
+            order.OwnerNotifyAttempts = 0;
+            order.OwnerNotifyAttemptedAt = null;
         }
 
         /// <summary>

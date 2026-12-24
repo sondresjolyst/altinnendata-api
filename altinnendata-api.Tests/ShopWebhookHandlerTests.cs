@@ -18,7 +18,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private readonly Mock<IVippsClient> _vipps = VippsWith(captured: Total);
-    private readonly Mock<IOrderNotifier> _notifier = new();
+    private readonly NoticeRecorder _notices = new(postgres);
     private readonly ListLogger<ShopWebhookHandler> _log = new();
 
     private static readonly DateTimeOffset EventTime = new(2026, 10, 18, 12, 30, 0, TimeSpan.Zero);
@@ -88,7 +88,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
     private async Task<VippsWebhookOutcome> DeliverAsync(ApplicationDbContext existing, VippsWebhookDelivery<VippsPaymentEvent> delivery)
     {
         await using var db = postgres.NewContextOn(existing);
-        var outcome = await new ShopWebhookHandler(db, _vipps.Object, _notifier.Object, _log).HandleAsync(delivery, Ct);
+        var outcome = await new ShopWebhookHandler(db, _vipps.Object, _notices.Queue, _log).HandleAsync(delivery, Ct);
         if (outcome.Kind == VippsWebhookOutcomeKind.Retry) return outcome;
         if (outcome.Kind == VippsWebhookOutcomeKind.Rejected) db.ChangeTracker.Clear();
 
@@ -104,8 +104,6 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         return (await fresh.PcBuilds.AsNoTracking().SingleAsync(b => b.Id == buildId, Ct),
             await fresh.Orders.AsNoTracking().SingleAsync(o => o.Id == orderId, Ct));
     }
-
-    private void VerifyNoEmails() => _notifier.VerifyNoOtherCalls();
 
     private static VippsPayment Payment(int captured, int refunded) =>
         new() { Reference = Reference, State = "AUTHORIZED", CapturedAmountInOre = captured, RefundedAmountInOre = refunded };
@@ -137,8 +135,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(EventTime.UtcDateTime, order.AuthorizedAt);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
-        _notifier.Verify(n => n.OrderReservedAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId]);
     }
 
     [Fact]
@@ -188,7 +185,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Reserved, order.Status);
         Assert.Null(order.CaptureGuaranteedUntil);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("guarantee"));
-        _notifier.Verify(n => n.OrderReservedAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId]);
     }
 
     [Fact]
@@ -207,7 +204,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         var (_, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Reserved, order.Status);
         Assert.Null(order.CaptureGuaranteedUntil);
-        _notifier.Verify(n => n.OrderReservedAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId]);
     }
 
     [Fact]
@@ -238,7 +235,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         var (_, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Cancelled, order.Status);
         Assert.Null(order.AuthorizedAt);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -253,7 +250,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         var (_, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Pending, order.Status);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("production"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -272,7 +269,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Pending, order.Status);
         Assert.Null(order.AuthorizedAt);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("amount"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -294,7 +291,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(0, order.CapturedInOre);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("amount"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -307,7 +304,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
 
         Assert.Equal(VippsWebhookOutcomeKind.Rejected, outcome.Kind);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("someone-else"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -323,7 +320,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Reserved, order.Status);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("did not succeed"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -337,7 +334,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(VippsWebhookOutcomeKind.Rejected, outcome.Kind);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("did not succeed"));
         Assert.DoesNotContain(_log.Entries, e => e.Level == LogLevel.Error);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -350,7 +347,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         // The handler reads the Pending order, then an admin cancels it before the endpoint saves.
         await using (var handlerDb = postgres.NewContextOn(db))
         {
-            var outcome = await new ShopWebhookHandler(handlerDb, _vipps.Object, _notifier.Object, _log).HandleAsync(delivery, Ct);
+            var outcome = await new ShopWebhookHandler(handlerDb, _vipps.Object, _notices.Queue, _log).HandleAsync(delivery, Ct);
             Assert.NotNull(outcome.AfterCommit);
 
             await using (var admin = postgres.NewContextOn(db))
@@ -371,7 +368,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         var (_, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Cancelled, order.Status);
         Assert.Null(order.AuthorizedAt);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -390,7 +387,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(BuildAvailability.Sold, build.Availability);
         Assert.Equal(DateOnly.FromDateTime(DateTime.UtcNow), build.SoldOn);
         Assert.Null(build.HeldByOrderId);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -414,7 +411,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("does not show"));
         Assert.DoesNotContain(_log.Entries, e => e.Level == LogLevel.Error);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -432,7 +429,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Paid, order.Status);
         Assert.Equal(0, order.RefundedInOre);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("does not show"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
 
         // Vipps shows it on the redelivery.
         VippsHas(refunded: 300_000);
@@ -440,7 +437,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
 
         Assert.NotNull(again.AfterCommit);
         Assert.Equal(300_000, (await ReloadAsync(db, buildId, orderId)).Order.RefundedInOre);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId], "BuyerRefunded 300000");
     }
 
     [Fact]
@@ -481,7 +478,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("partial capture"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -527,7 +524,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(name == "CAPTURED" ? OrderStatus.Reserved : OrderStatus.Paid, order.Status);
         Assert.Equal(name == "CAPTURED" ? 0 : Total, order.CapturedInOre);
         Assert.Equal(0, order.RefundedInOre);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -540,7 +537,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         // The handler loads the build, then an admin edit clears the hold before the endpoint saves.
         await using (var handlerDb = postgres.NewContextOn(db))
         {
-            var outcome = await new ShopWebhookHandler(handlerDb, _vipps.Object, _notifier.Object, _log).HandleAsync(delivery, Ct);
+            var outcome = await new ShopWebhookHandler(handlerDb, _vipps.Object, _notices.Queue, _log).HandleAsync(delivery, Ct);
             Assert.Equal(VippsWebhookOutcomeKind.Applied, outcome.Kind);
 
             await using (var admin = postgres.NewContextOn(db))
@@ -587,7 +584,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Failed, order.Status);
         Assert.Equal(BuildAvailability.Available, build.Availability);
         Assert.Null(build.HeldByOrderId);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -609,8 +606,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(EventTime.UtcDateTime, order.ReservationEndedAt);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
-        _notifier.Verify(n => n.ReservationEndedAsync(orderId, name, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId], $"OwnerReservationEnded {name}", "BuyerReservationEnded");
     }
 
     [Fact]
@@ -649,7 +645,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(status, order.Status);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -669,8 +665,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(EventTime.UtcDateTime, order.ReservationEndedAt);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
-        _notifier.Verify(n => n.ReservationEndedAsync(orderId, "CANCELLED", It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId], "OwnerReservationEnded CANCELLED", "BuyerReservationEnded");
     }
 
     [Fact]
@@ -689,14 +684,13 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Null(order.ReservationEndedAt);
         Assert.Equal(BuildAvailability.Available, build.Availability);
         Assert.Null(build.HeldByOrderId);
-        _notifier.Verify(n => n.OrderCancelledAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId], "BuyerCancelled");
 
         // The admin already cancelled. The CANCELLED event that follows changes nothing and sends nothing.
         var afterAdmin = await DeliverAsync(db, Delivery("CANCELLED"));
 
         Assert.Null(afterAdmin.AfterCommit);
-        _notifier.Verify(n => n.OrderCancelledAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId], "BuyerCancelled");
     }
 
     [Theory]
@@ -713,8 +707,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         var (build, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Failed, order.Status);
         Assert.Equal(orderId, build.HeldByOrderId);
-        _notifier.Verify(n => n.ReservationEndedAsync(orderId, name, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId], $"OwnerReservationEnded {name}", "BuyerReservationEnded");
     }
 
     [Fact]
@@ -731,7 +724,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Null(order.CancelledAt);
         Assert.Equal(BuildAvailability.Available, build.Availability);
         Assert.Null(build.HeldByOrderId);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -752,7 +745,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Failed, order.Status);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Null(build.HeldByOrderId);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -769,7 +762,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Pending, order.Status);
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("manual handling"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -787,7 +780,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("manual handling"));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -808,8 +801,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(Total, order.RefundedInOre);
         Assert.Equal(EventTime.UtcDateTime, order.RefundedAt);
         Assert.Equal(BuildAvailability.Sold, build.Availability);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, Total, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId], $"BuyerRefunded {Total}");
     }
 
     [Fact]
@@ -829,7 +821,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Paid, order.Status);
         Assert.Equal(300_000, order.RefundedInOre);
         Assert.Null(order.RefundedAt);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, 300_000, It.IsAny<CancellationToken>()), Times.Once);
+        await _notices.AssertAsync(db, [orderId], "BuyerRefunded 300000");
 
         VippsHas(refunded: Total);
         await DeliverAsync(db, Delivery("REFUNDED", Total - 300_000));
@@ -838,8 +830,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(OrderStatus.Refunded, order.Status);
         Assert.Equal(Total, order.RefundedInOre);
         Assert.Equal(EventTime.UtcDateTime, order.RefundedAt);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, Total - 300_000, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId, orderId], "BuyerRefunded 300000", $"BuyerRefunded {Total - 300_000}");
 
         await using var fresh = postgres.NewContextOn(db);
         var rows = await fresh.OrderRefunds.AsNoTracking().Where(r => r.OrderId == orderId).OrderBy(r => r.Id).ToListAsync(Ct);
@@ -868,8 +859,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         var (build, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Refunded, order.Status);
         Assert.Equal(BuildAvailability.Sold, build.Availability);
-        _notifier.Verify(n => n.OrderRefundedAsync(orderId, Total, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId], $"BuyerRefunded {Total}");
     }
 
     [Theory]
@@ -887,7 +877,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(status, order.Status);
         Assert.Equal(0, order.CapturedInOre);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -924,7 +914,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Null(order.CancelledAt);
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Theory]
@@ -947,7 +937,7 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(BuildAvailability.Reserved, build.Availability);
         Assert.Equal(orderId, build.HeldByOrderId);
         Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("manual handling") && e.Message.Contains(name));
-        VerifyNoEmails();
+        await _notices.AssertNoneAsync(db);
     }
 
     [Fact]
@@ -962,7 +952,6 @@ public class ShopWebhookHandlerTests(PostgresDatabase postgres) : TestBase
         var (build, order) = await ReloadAsync(db, buildId, orderId);
         Assert.Equal(OrderStatus.Paid, order.Status);
         Assert.Equal(BuildAvailability.Sold, build.Availability);
-        _notifier.Verify(n => n.OrderReservedAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
-        VerifyNoEmails();
+        await _notices.AssertAsync(db, [orderId]);
     }
 }

@@ -12,12 +12,14 @@ namespace altinnendata_api.Features.Shop
     /// When Vipps ends the reservation of a Reserved order on its own, the agreement with the buyer still stands,
     /// so the build stays held, and the owner and the buyer are told. An order can have more than one Vipps payment
     /// (see <see cref="PaymentLink"/>). Events are matched by Vipps reference, and one for an earlier payment is ignored.
-    /// The changes are saved by the library endpoint together with the processed marker.
+    /// The changes are saved by the library endpoint together with the processed marker, and so are the
+    /// <see cref="OrderNotice"/> rows of the emails they need. After the save the order is only nudged, and
+    /// <see cref="OrderNoticeService"/> sends the emails in the background.
     /// </summary>
     public class ShopWebhookHandler(
         ApplicationDbContext db,
         IVippsClient vipps,
-        IOrderNotifier notifier,
+        OrderNoticeQueue notices,
         ILogger<ShopWebhookHandler> log) : IVippsPaymentWebhookHandler
     {
         public async Task<VippsWebhookOutcome> HandleAsync(VippsWebhookDelivery<VippsPaymentEvent> delivery, CancellationToken cancellationToken)
@@ -146,14 +148,14 @@ namespace altinnendata_api.Features.Shop
                 await RecordStateAsync(order, change.Name, cancellationToken);
             }
 
-            var orderId = order.Id;
-            // Every refund this event recorded gets its email, whether or not it refunded the whole order.
-            // A refund the admin already recorded adds nothing here, so it sends nothing.
+            var nudge = notices.NudgeAfterCommit(order.Id);
+            // Every refund this event recorded has its email, added by OrderRefunds.Record, whether or not it
+            // refunded the whole order. A refund the admin already recorded adds nothing here, so it sends nothing.
             if (refundedNow > 0)
             {
                 log.LogInformation("Shop webhook {EventKey}: recorded a refund of {Amount} øre on order {OrderId}, the order is {Status}",
                     eventKey, refundedNow, order.Id, order.Status);
-                return VippsWebhookOutcome.Applied(ct => notifier.OrderRefundedAsync(orderId, refundedNow, ct));
+                return VippsWebhookOutcome.Applied(nudge);
             }
 
             if (order.Status == previous) return VippsWebhookOutcome.Applied();
@@ -165,17 +167,24 @@ namespace altinnendata_api.Features.Shop
                 var name = change.Name;
                 log.LogWarning("Shop webhook {EventKey}: Vipps ended the reservation of order {OrderId} with {Name}, the build stays held for the owner to sort out",
                     eventKey, order.Id, name);
-                return VippsWebhookOutcome.Applied(ct => notifier.ReservationEndedAsync(orderId, name, ct));
+                order.Notices.Add(new OrderNotice { OrderId = order.Id, Kind = OrderNoticeKind.OwnerReservationEnded, VippsEvent = name });
+                order.Notices.Add(new OrderNotice { OrderId = order.Id, Kind = OrderNoticeKind.BuyerReservationEnded });
+                return VippsWebhookOutcome.Applied(nudge);
             }
 
-            return order.Status switch
+            switch (order.Status)
             {
-                // AUTHORIZED never arrived, so the buyer and the owner have not heard about the order yet.
-                OrderStatus.Paid when previous == OrderStatus.Pending => VippsWebhookOutcome.Applied(ct => notifier.OrderReservedAsync(orderId, ct)),
-                OrderStatus.Reserved => VippsWebhookOutcome.Applied(ct => notifier.OrderReservedAsync(orderId, ct)),
-                OrderStatus.Cancelled => VippsWebhookOutcome.Applied(ct => notifier.OrderCancelledAsync(orderId, ct)),
-                _ => VippsWebhookOutcome.Applied()
-            };
+                // The confirmation and the owner's email are owed by every reserved or paid order, so a nudge is
+                // enough. When AUTHORIZED never arrived, a paid order has not been told about yet either.
+                case OrderStatus.Paid when previous == OrderStatus.Pending:
+                case OrderStatus.Reserved:
+                    return VippsWebhookOutcome.Applied(nudge);
+                case OrderStatus.Cancelled:
+                    order.Notices.Add(new OrderNotice { OrderId = order.Id, Kind = OrderNoticeKind.BuyerCancelled });
+                    return VippsWebhookOutcome.Applied(nudge);
+                default:
+                    return VippsWebhookOutcome.Applied();
+            }
         }
 
         /// <summary>Records <paramref name="name"/> as the last state of the order's current Vipps payment.</summary>

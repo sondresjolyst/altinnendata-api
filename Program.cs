@@ -62,8 +62,10 @@ namespace altinnendata_api
             builder.Services.AddScoped<IOrderNotifier, OrderNotifier>();
             builder.Services.AddAppKitPdf();
             builder.Services.AddScoped<OrderConfirmation>();
-            builder.Services.AddScoped<OrderConfirmationRetry>();
-            builder.Services.AddHostedService<OrderConfirmationRetryService>();
+            builder.Services.AddScoped<OrderNoticeSender>();
+            builder.Services.AddScoped<OrderNoticeWorker>();
+            builder.Services.AddSingleton<OrderNoticeQueue>();
+            builder.Services.AddHostedService<OrderNoticeService>();
             builder.Services.AddOrderMarketingEvents(builder.Configuration);
             builder.Services.TryAddSingleton(TimeProvider.System);
             builder.Services.AddAppKitEmailReceiptGate(altinnendata_api.Features.Contact.SendEnquiry.ReceiptLimits);
