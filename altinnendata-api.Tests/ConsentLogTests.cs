@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using SjolystInnovation.AppKit.Consent;
 using SjolystInnovation.AppKit.Hosting;
 using altinnendata_api.Constants;
@@ -51,6 +53,8 @@ public class ConsentLogTests(PostgresDatabase postgres)
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuth>("Test", null);
         builder.Services.AddAuthorization(o => o.AddPolicy(Policies.Admin, p => p.RequireRole(RoleNames.Admin)));
         builder.Services.AddAppKitConsent<ApplicationDbContext>();
+        // The tests dispose the app without stopping it, so the retention service would log its cancellation as a crash.
+        builder.Services.RemoveAll<IHostedService>();
         builder.Services.AddAppKitRateLimiting(AppSettings().GetSection("RateLimiting"));
         var app = builder.Build();
         app.UseAuthentication();
