@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.26.4](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.3...v1.26.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** update AppKit.Storage.Images to 2.0.4 ([#246](https://github.com/sondresjolyst/altinnendata-api/issues/246)) ([dfbbd10](https://github.com/sondresjolyst/altinnendata-api/commit/dfbbd10322d41532c9d46fcd9e052b95936e2f53))
+
 ## [1.26.3](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.2...v1.26.3) (2026-12-23)
 
 
