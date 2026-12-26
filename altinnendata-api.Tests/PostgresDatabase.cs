@@ -18,6 +18,8 @@ public sealed class PostgresDatabase : IAsyncLifetime
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:18")
         .WithLogger(NullLogger.Instance)
         .WithCommand("-c", "max_connections=500")
+        // Parallel tests run parallel queries whose workers share memory in /dev/shm, and Docker's 64 MB default runs out.
+        .WithCreateParameterModifier(parameters => parameters.HostConfig.ShmSize = 1024L * 1024 * 1024)
         .Build();
 
     public ValueTask InitializeAsync() => new(_container.StartAsync());
