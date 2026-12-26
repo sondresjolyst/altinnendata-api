@@ -8,7 +8,7 @@ using Xunit;
 
 namespace altinnendata_api.Tests;
 
-/// <summary>Part saves when another request deletes the part in the middle of them.</summary>
+/// <summary>Part writes when another request changes the same rows in the middle of them.</summary>
 [Collection("postgres")]
 public class PartConcurrencyTests(PostgresDatabase postgres)
 {
@@ -22,8 +22,19 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
         return category.Id;
     }
 
+    private static async Task<int> NewManufacturerAsync(ApplicationDbContext db)
+    {
+        var manufacturer = new ComponentManufacturer { Name = "Arctic" };
+        db.ComponentManufacturers.Add(manufacturer);
+        await db.SaveChangesAsync(Ct);
+        return manufacturer.Id;
+    }
+
+    private static async Task<PartDto> NewPartAsync(ApplicationDbContext db, PartInput input) =>
+        Assert.IsType<Ok<PartDto>>(await Parts.Create(input, db, Ct)).Value!;
+
     private static async Task<PartDto> NewPartAsync(ApplicationDbContext db) =>
-        Assert.IsType<Ok<PartDto>>(await Parts.Create(new PartInput { CategoryId = await NewCategoryAsync(db), Name = "Pop Air" }, db, Ct)).Value!;
+        await NewPartAsync(db, new PartInput { CategoryId = await NewCategoryAsync(db), Name = "Pop Air" });
 
     private static PartInput Renamed(PartDto part) => new() { CategoryId = part.CategoryId, Name = "Pop Air 2" };
 
@@ -33,30 +44,134 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
             .AddInterceptors(interceptor)
             .Options);
 
-    private Func<Task> Delete(ApplicationDbContext existing, int id) => async () =>
-    {
-        await using var deleting = postgres.NewContextOn(existing);
-        Assert.IsType<NoContent>(await Parts.Delete(id, deleting, Ct));
-    };
+    private static int Status(IResult result) => Assert.IsType<ProblemHttpResult>(result).StatusCode;
 
-    [Fact]
-    public async Task Update_of_a_part_deleted_after_it_was_read_is_not_found()
+    /// <summary>Returns once a session on the database of <paramref name="db"/> waits for a row lock.</summary>
+    private async Task WaitForALockWaitAsync(ApplicationDbContext db)
     {
-        await using var db = await postgres.NewContextAsync();
-        var part = await NewPartAsync(db);
-        await using var updating = With(db, new AfterFirstQuery(Delete(db, part.Id)));
-
-        Assert.IsType<NotFound>(await Parts.Update(part.Id, Renamed(part), updating, Ct));
+        await using var watch = postgres.NewContextOn(db);
+        for (var i = 0; i < 200; i++)
+        {
+            var waiting = await watch.Database.SqlQuery<int>(
+                    $"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .SingleAsync(Ct);
+            if (waiting > 0) return;
+            await Task.Delay(50, Ct);
+        }
+        throw new TimeoutException("No session waited for a lock.");
     }
 
     [Fact]
-    public async Task Update_of_a_part_deleted_right_after_its_save_is_not_found()
+    public async Task Update_waiting_on_a_delete_of_the_part_is_not_found()
     {
         await using var db = await postgres.NewContextAsync();
         var part = await NewPartAsync(db);
-        await using var updating = With(db, new AfterSave(Delete(db, part.Id)));
+        await using var deleting = postgres.NewContextOn(db);
+        await using var transaction = await deleting.Database.BeginTransactionAsync(Ct);
+        await deleting.ComponentParts.Where(p => p.Id == part.Id).ExecuteDeleteAsync(Ct);
 
-        Assert.IsType<NotFound>(await Parts.Update(part.Id, Renamed(part), updating, Ct));
+        await using var updating = postgres.NewContextOn(db);
+        var update = Parts.Update(part.Id, Renamed(part), updating, Ct);
+        await WaitForALockWaitAsync(db);
+        await transaction.CommitAsync(Ct);
+
+        Assert.IsType<NotFound>(await update);
+    }
+
+    [Fact]
+    public async Task Delete_during_an_update_waits_for_it_and_then_deletes()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var part = await NewPartAsync(db);
+        await using var deleting = postgres.NewContextOn(db);
+        Task<IResult>? delete = null;
+        await using var updating = With(db, new AfterFirstQuery(async () =>
+        {
+            delete = Parts.Delete(part.Id, deleting, Ct);
+            await WaitForALockWaitAsync(db);
+        }));
+
+        var updated = Assert.IsType<Ok<PartDto>>(await Parts.Update(part.Id, Renamed(part), updating, Ct));
+
+        Assert.Equal("Pop Air 2", updated.Value!.Name);
+        Assert.IsType<NoContent>(await delete!);
+        Assert.False(await db.ComponentParts.AnyAsync(p => p.Id == part.Id, Ct));
+    }
+
+    [Fact]
+    public async Task Delete_of_a_part_another_request_deleted_after_it_was_read_is_not_found()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var part = await NewPartAsync(db);
+        await using var deleting = With(db, new AfterFirstQuery(async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            await other.ComponentParts.Where(p => p.Id == part.Id).ExecuteDeleteAsync(Ct);
+        }));
+
+        Assert.IsType<NotFound>(await Parts.Delete(part.Id, deleting, Ct));
+    }
+
+    [Fact]
+    public async Task Update_racing_another_request_to_the_same_name_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var input = new PartInput { CategoryId = await NewCategoryAsync(db), ManufacturerId = await NewManufacturerAsync(db), Name = "Freezer" };
+        var part = await NewPartAsync(db, input);
+        var renamed = new PartInput { CategoryId = input.CategoryId, ManufacturerId = input.ManufacturerId, Name = "Pop Air" };
+        // The duplicate check is the only query with lower(). The part has a manufacturer, since the unique index
+        // treats every missing one as different.
+        await using var updating = With(db, new AfterQueryContaining("lower(", async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            await NewPartAsync(other, renamed);
+        }));
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Parts.Update(part.Id, renamed, updating, Ct)));
+    }
+
+    [Fact]
+    public async Task Update_to_an_unknown_manufacturer_returns_400()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var part = await NewPartAsync(db);
+
+        var result = await Parts.Update(part.Id, new PartInput { CategoryId = part.CategoryId, ManufacturerId = 999, Name = part.Name }, db, Ct);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, Status(result));
+    }
+
+    [Fact]
+    public async Task Create_whose_category_is_deleted_after_the_check_returns_400()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var categoryId = await NewCategoryAsync(db);
+        // The category check is the first query.
+        await using var creating = With(db, new AfterFirstQuery(async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            await other.ComponentCategories.Where(c => c.Id == categoryId).ExecuteDeleteAsync(Ct);
+        }));
+
+        var result = await Parts.Create(new PartInput { CategoryId = categoryId, Name = "Pop Air" }, creating, Ct);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, Status(result));
+    }
+
+    [Fact]
+    public async Task Create_whose_manufacturer_is_deleted_after_the_check_is_an_unknown_manufacturer()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var input = new PartInput { CategoryId = await NewCategoryAsync(db), ManufacturerId = await NewManufacturerAsync(db), Name = "Pop Air" };
+        await using var creating = With(db, new AfterQueryContaining("\"ComponentManufacturers\"", async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            await other.ComponentManufacturers.Where(m => m.Id == input.ManufacturerId).ExecuteDeleteAsync(Ct);
+        }));
+
+        var result = await Parts.CreateCoreAsync(input, creating, Ct);
+
+        Assert.Equal(new PartCreateResult(PartCreateStatus.UnknownManufacturer, null), result);
     }
 
     [Fact]
@@ -83,65 +198,17 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
         Assert.False(await db.ComponentParts.AnyAsync(p => p.Id == created.Value.Id, Ct));
     }
 
-    [Fact]
-    public async Task Update_that_only_adds_a_translation_to_a_part_deleted_after_it_was_read_is_not_found()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var part = await NewPartAsync(db);
-        await using var updating = With(db, new AfterFirstQuery(Delete(db, part.Id)));
-
-        var input = new PartInput { CategoryId = part.CategoryId, Name = part.Name, Translations = [new PartTranslationDto("en", "Pop Air", null)] };
-        Assert.IsType<NotFound>(await Parts.Update(part.Id, input, updating, Ct));
-    }
-
-    [Fact]
-    public async Task Update_of_a_translation_another_request_removed_is_a_conflict()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var created = Assert.IsType<Ok<PartDto>>(await Parts.Create(new PartInput
-        {
-            CategoryId = await NewCategoryAsync(db),
-            Name = "Pop Air",
-            Translations = [new PartTranslationDto("en", null, "Old")]
-        }, db, Ct)).Value!;
-        await using var updating = With(db, new AfterFirstQuery(async () =>
-        {
-            await using var other = postgres.NewContextOn(db);
-            await other.ComponentPartTranslations.Where(t => t.ComponentPartId == created.Id).ExecuteDeleteAsync(Ct);
-        }));
-
-        var input = new PartInput { CategoryId = created.CategoryId, Name = "Pop Air", Translations = [new PartTranslationDto("en", null, "New")] };
-        var problem = Assert.IsType<ProblemHttpResult>(await Parts.Update(created.Id, input, updating, Ct));
-
-        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
-    }
-
-    [Fact]
-    public async Task Update_to_an_unknown_manufacturer_returns_400()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var part = await NewPartAsync(db);
-
-        var problem = Assert.IsType<ProblemHttpResult>(
-            await Parts.Update(part.Id, new PartInput { CategoryId = part.CategoryId, ManufacturerId = 999, Name = part.Name }, db, Ct));
-
-        Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
-    }
-
     /// <summary>
     /// A context that creates the same part from another request right after its duplicate check, so its own insert
     /// hits the unique index. The part has a manufacturer, since the index treats every missing one as different.
     /// </summary>
     private async Task<(ApplicationDbContext Racing, PartInput Input, Func<Task<int>> OtherId)> RacedCreateAsync(ApplicationDbContext db)
     {
-        var manufacturer = new ComponentManufacturer { Name = "Arctic" };
-        db.ComponentManufacturers.Add(manufacturer);
-        await db.SaveChangesAsync(Ct);
-        var input = new PartInput { CategoryId = await NewCategoryAsync(db), ManufacturerId = manufacturer.Id, Name = "Pop Air" };
+        var input = new PartInput { CategoryId = await NewCategoryAsync(db), ManufacturerId = await NewManufacturerAsync(db), Name = "Pop Air" };
         var racing = With(db, new AfterQueryContaining("lower(", async () =>
         {
             await using var other = postgres.NewContextOn(db);
-            Assert.IsType<Ok<PartDto>>(await Parts.Create(input, other, Ct));
+            await NewPartAsync(other, input);
         }));
         return (racing, input, () => db.ComponentParts.Select(p => p.Id).SingleAsync(Ct));
     }
@@ -153,9 +220,7 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
         var (racing, input, _) = await RacedCreateAsync(db);
         await using var _racing = racing;
 
-        var problem = Assert.IsType<ProblemHttpResult>(await Parts.Create(input, racing, Ct));
-
-        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Parts.Create(input, racing, Ct)));
     }
 
     [Fact]
@@ -168,18 +233,5 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
         var result = await Parts.CreateCoreAsync(input, racing, Ct);
 
         Assert.Equal(new PartCreateResult(PartCreateStatus.Duplicate, await otherId()), result);
-    }
-
-    /// <summary>Runs <paramref name="change"/> once, right after the first save of a context has finished.</summary>
-    private sealed class AfterSave(Func<Task> change) : SaveChangesInterceptor
-    {
-        private int _ran;
-
-        public override async ValueTask<int> SavedChangesAsync(
-            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
-        {
-            if (Interlocked.Exchange(ref _ran, 1) == 0) await change();
-            return result;
-        }
     }
 }

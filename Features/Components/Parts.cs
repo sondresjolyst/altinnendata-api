@@ -40,15 +40,7 @@ namespace altinnendata_api.Features.Components
             // The new part is read back before the commit, so a delete from another request cannot remove it first.
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var created = await CreateCoreAsync(body, db, ct);
-            switch (created.Status)
-            {
-                case PartCreateStatus.UnknownCategory:
-                    return TypedResults.Problem("Unknown category.", statusCode: StatusCodes.Status400BadRequest);
-                case PartCreateStatus.UnknownManufacturer:
-                    return TypedResults.Problem("Unknown manufacturer.", statusCode: StatusCodes.Status400BadRequest);
-                case PartCreateStatus.Duplicate:
-                    return TypedResults.Problem("That part already exists in this category.", statusCode: StatusCodes.Status409Conflict);
-            }
+            if (created.Status != PartCreateStatus.Created) return Problem(created.Status);
 
             var part = await LoadAsync(created.Id!.Value, db, ct);
             await transaction.CommitAsync(ct);
@@ -61,16 +53,8 @@ namespace altinnendata_api.Features.Components
         /// </summary>
         public static async Task<PartCreateResult> CreateCoreAsync(PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
-            if (!await db.ComponentCategories.AnyAsync(c => c.Id == body.CategoryId, ct))
-                return new(PartCreateStatus.UnknownCategory, null);
-
-            if (body.ManufacturerId.HasValue && !await db.ComponentManufacturers.AnyAsync(m => m.Id == body.ManufacturerId, ct))
-                return new(PartCreateStatus.UnknownManufacturer, null);
-
             var name = body.Name.Trim();
-            var duplicateId = await DuplicateIdAsync(body, name, db, ct);
-            if (duplicateId != null)
-                return new(PartCreateStatus.Duplicate, duplicateId);
+            if (await CheckAsync(body, name, null, db, ct) is { } failed) return failed;
 
             var part = new ComponentPart
             {
@@ -86,34 +70,25 @@ namespace altinnendata_api.Features.Components
             {
                 await db.SaveChangesAsync(ct);
             }
-            catch (DbUpdateException ex) when (Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: PartNameIndex })
+            catch (DbUpdateException ex) when (ConstraintFailure(ex) is { } status)
             {
-                // Another request created the same part after the check above.
                 db.ChangeTracker.Clear();
-                return new(PartCreateStatus.Duplicate, await DuplicateIdAsync(body, name, db, ct));
+                return new(status, status == PartCreateStatus.Duplicate ? await DuplicateIdAsync(body, name, null, db, ct) : null);
             }
             return new(PartCreateStatus.Created, part.Id);
         }
 
-        private static Task<int?> DuplicateIdAsync(PartInput body, string name, ApplicationDbContext db, CancellationToken ct) =>
-            db.ComponentParts
-                .Where(p => p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower())
-                .Select(p => (int?)p.Id)
-                .FirstOrDefaultAsync(ct);
-
         public static async Task<IResult> Update(int id, PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            // Other updates and deletes of the part wait until this one commits.
+            if (db.Database.IsRelational())
+                await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"ComponentParts\" WHERE \"Id\" = {id} FOR UPDATE", ct);
             var part = await db.ComponentParts.Include(p => p.Translations).FirstOrDefaultAsync(p => p.Id == id, ct);
             if (part == null) return TypedResults.NotFound();
 
-            if (!await db.ComponentCategories.AnyAsync(c => c.Id == body.CategoryId, ct))
-                return TypedResults.Problem("Unknown category.", statusCode: StatusCodes.Status400BadRequest);
-
             var name = body.Name.Trim();
-            var duplicate = await db.ComponentParts.AnyAsync(
-                p => p.Id != id && p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower(), ct);
-            if (duplicate)
-                return TypedResults.Problem("That part already exists in this category.", statusCode: StatusCodes.Status409Conflict);
+            if (await CheckAsync(body, name, id, db, ct) is { } failed) return Problem(failed.Status);
 
             part.CategoryId = body.CategoryId;
             part.ManufacturerId = body.ManufacturerId;
@@ -125,28 +100,67 @@ namespace altinnendata_api.Features.Components
             {
                 await db.SaveChangesAsync(ct);
             }
-            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
+            catch (DbUpdateException ex) when (ConstraintFailure(ex) is { } status)
             {
-                // Another request deleted the part, or changed a translation this save edits.
-                return await NotFoundIfGoneAsync(id, db, ct) ?? TypedResults.Problem(
-                    "The part changed while saving. Reload and try again.", statusCode: StatusCodes.Status409Conflict);
-            }
-            catch (DbUpdateException ex) when (Postgres(ex)?.SqlState == PostgresErrorCodes.ForeignKeyViolation)
-            {
-                // The part, its category or its manufacturer is gone.
-                return await NotFoundIfGoneAsync(id, db, ct) ?? TypedResults.Problem(
-                    "Unknown category or manufacturer.", statusCode: StatusCodes.Status400BadRequest);
+                return Problem(status);
             }
 
-            // A delete that committed after the save leaves nothing to read.
-            var saved = await LoadAsync(part.Id, db, ct);
-            return saved == null ? TypedResults.NotFound() : TypedResults.Ok(ToDto(saved));
+            var saved = await LoadAsync(id, db, ct);
+            await transaction.CommitAsync(ct);
+            return TypedResults.Ok(ToDto(saved!));
         }
 
-        private static async Task<IResult?> NotFoundIfGoneAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
-            await db.ComponentParts.AnyAsync(p => p.Id == id, ct) ? null : TypedResults.NotFound();
+        public static async Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct)
+        {
+            var part = await db.ComponentParts.FindAsync([id], ct);
+            if (part == null) return TypedResults.NotFound();
 
-        private const string PartNameIndex = "IX_ComponentParts_CategoryId_ManufacturerId_Name";
+            db.ComponentParts.Remove(part);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
+            {
+                // Another request deleted the part after it was read.
+                return TypedResults.NotFound();
+            }
+            return TypedResults.NoContent();
+        }
+
+        /// <summary>
+        /// The check a part with <paramref name="name"/> fails, or null when it can be saved. <paramref name="exceptId"/>
+        /// is the part an update saves.
+        /// </summary>
+        private static async Task<PartCreateResult?> CheckAsync(PartInput body, string name, int? exceptId, ApplicationDbContext db, CancellationToken ct)
+        {
+            if (!await db.ComponentCategories.AnyAsync(c => c.Id == body.CategoryId, ct))
+                return new(PartCreateStatus.UnknownCategory, null);
+            if (body.ManufacturerId.HasValue && !await db.ComponentManufacturers.AnyAsync(m => m.Id == body.ManufacturerId, ct))
+                return new(PartCreateStatus.UnknownManufacturer, null);
+            if (await DuplicateIdAsync(body, name, exceptId, db, ct) is { } duplicateId)
+                return new(PartCreateStatus.Duplicate, duplicateId);
+            return null;
+        }
+
+        private static Task<int?> DuplicateIdAsync(PartInput body, string name, int? exceptId, ApplicationDbContext db, CancellationToken ct) =>
+            db.ComponentParts
+                .Where(p => p.Id != exceptId && p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower())
+                .Select(p => (int?)p.Id)
+                .FirstOrDefaultAsync(ct);
+
+        /// <summary>
+        /// The check a constraint refused after <see cref="CheckAsync"/> passed, because another request created the
+        /// same part or deleted the category or manufacturer in between. Null for any other failure.
+        /// </summary>
+        private static PartCreateStatus? ConstraintFailure(DbUpdateException ex) => Postgres(ex) switch
+        {
+            { SqlState: PostgresErrorCodes.UniqueViolation } => PartCreateStatus.Duplicate,
+            { SqlState: PostgresErrorCodes.ForeignKeyViolation, ConstraintName: "FK_ComponentParts_ComponentManufacturers_ManufacturerId" }
+                => PartCreateStatus.UnknownManufacturer,
+            { SqlState: PostgresErrorCodes.ForeignKeyViolation } => PartCreateStatus.UnknownCategory,
+            _ => null
+        };
 
         private static PostgresException? Postgres(Exception ex)
         {
@@ -157,15 +171,13 @@ namespace altinnendata_api.Features.Components
             return null;
         }
 
-        public static async Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct)
+        private static IResult Problem(PartCreateStatus status) => status switch
         {
-            var part = await db.ComponentParts.FindAsync([id], ct);
-            if (part == null) return TypedResults.NotFound();
-
-            db.ComponentParts.Remove(part);
-            await db.SaveChangesAsync(ct);
-            return TypedResults.NoContent();
-        }
+            PartCreateStatus.UnknownCategory => TypedResults.Problem("Unknown category.", statusCode: StatusCodes.Status400BadRequest),
+            PartCreateStatus.UnknownManufacturer => TypedResults.Problem("Unknown manufacturer.", statusCode: StatusCodes.Status400BadRequest),
+            PartCreateStatus.Duplicate => TypedResults.Problem("That part already exists in this category.", statusCode: StatusCodes.Status409Conflict),
+            _ => throw new ArgumentOutOfRangeException(nameof(status))
+        };
 
         /// <summary>
         /// Updates the stored translations in place, by locale, so a locale that stays never has a deleted and a new
