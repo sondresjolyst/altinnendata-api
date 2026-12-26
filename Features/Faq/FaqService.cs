@@ -271,7 +271,10 @@ namespace altinnendata_api.Features.Faq
 
             // FAQ versions hold no images, so this is empty unless that changes.
             await versions.CleanUpImagesAsync(ContentEntityTypes.Faq, id, pruned);
-            return ServiceResult<FaqAdminDto>.Ok((await FaqQueries.FindAdminAsync(id, db, ct))!);
+            // A delete that committed after the save leaves nothing to read.
+            return await FaqQueries.FindAdminAsync(id, db, ct) is { } saved
+                ? ServiceResult<FaqAdminDto>.Ok(saved)
+                : ServiceResult<FaqAdminDto>.Missing();
         }
 
         /// <summary>An MCP write never publishes, whatever the input says.</summary>

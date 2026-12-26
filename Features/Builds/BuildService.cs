@@ -92,7 +92,7 @@ namespace altinnendata_api.Features.Builds
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
 
-            return ServiceResult<BuildAdminDto>.Ok(BuildMapping.ToAdmin((await LoadAsync(build.Id, ct))!));
+            return await ReadBackAsync(build.Id, ct);
         }
 
         /// <summary>
@@ -318,8 +318,14 @@ namespace altinnendata_api.Features.Builds
             }
 
             await versions.CleanUpImagesAsync(ContentEntityTypes.Build, id, dropped.Concat(pruned));
-            return ServiceResult<BuildAdminDto>.Ok(BuildMapping.ToAdmin((await LoadAsync(id, ct))!));
+            return await ReadBackAsync(id, ct);
         }
+
+        /// <summary>The saved build as admin sees it. A delete that committed after the save leaves nothing to read.</summary>
+        private async Task<ServiceResult<BuildAdminDto>> ReadBackAsync(int id, CancellationToken ct) =>
+            await LoadAsync(id, ct) is { } saved
+                ? ServiceResult<BuildAdminDto>.Ok(BuildMapping.ToAdmin(saved))
+                : ServiceResult<BuildAdminDto>.Missing();
 
         /// <summary>Writes <paramref name="input"/> over the loaded build, keeping the slug, sold date and hold rules of the admin form.</summary>
         private async Task ApplyAsync(PcBuild build, CreateBuildDto input, CancellationToken ct)

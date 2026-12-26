@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using SjolystInnovation.AppKit.Storage.Images;
 using altinnendata_api.Features.Articles;
+using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Models;
 using Xunit;
 
@@ -151,6 +152,22 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
         await db.ArticleImages.AsNoTracking().Where(i => i.ArticleId == id).Select(i => i.ContentImageId).OrderBy(s => s).ToListAsync(Ct);
 
     private static int StatusOf(IResult result) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode!.Value;
+
+    [Fact]
+    public async Task Create_of_an_article_deleted_right_after_its_commit_is_404()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await using var creating = AfterCommit.On(db, async () =>
+        {
+            await using var deleting = postgres.NewContextOn(db);
+            var id = await deleting.Articles.MaxAsync(a => a.Id, Ct);
+            Assert.True((await CreateArticleService(deleting).DeleteAsync(id, ChangeSource.FromAdmin(AdminUser), Ct)).Succeeded);
+        });
+
+        var result = await ArticleCommands.Create(Draft(), CreateArticleService(creating), AdminUser, Ct);
+
+        Assert.IsType<NotFound>(result);
+    }
 
     [Fact]
     public async Task Create_returns_what_the_editor_loads()
