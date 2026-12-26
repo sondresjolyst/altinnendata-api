@@ -13,6 +13,11 @@ public sealed class AfterCommit(Func<Task> change) : DbTransactionInterceptor
 {
     private int _ran;
 
+    public override void TransactionCommitted(DbTransaction transaction, TransactionEndEventData eventData)
+    {
+        if (Interlocked.Exchange(ref _ran, 1) == 0) change().GetAwaiter().GetResult();
+    }
+
     public override async Task TransactionCommittedAsync(
         DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
     {

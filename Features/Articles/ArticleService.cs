@@ -97,9 +97,11 @@ namespace altinnendata_api.Features.Articles
                 await versions.AddAsync(ContentEntityTypes.Article, article.Id, ContentActions.Create,
                     snapshot, ImageIds(snapshot), source, "Opprettet", ct);
                 await db.SaveChangesAsync(ct);
+                // Read inside the transaction, so a delete that lands after the commit cannot hide the new row.
+                var created = await ArticleQueries.FindForEditAsync(article.Id, db, ct);
                 await transaction.CommitAsync(ct);
 
-                return ReadBack(await ArticleQueries.FindForEditAsync(article.Id, db, ct));
+                return ServiceResult<ArticleAdminDto>.Ok(ArticleMapping.ToAdmin(created!));
             }
         }
 
