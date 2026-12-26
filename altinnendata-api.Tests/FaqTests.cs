@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Faq;
 using altinnendata_api.Models;
 using Xunit;
@@ -358,5 +359,21 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
 
         Assert.Contains("Ids", problem.ProblemDetails.Errors.Keys);
         Assert.Equal(["nesten-ny", "a"], (await AdminAsync(db)).Select(f => f.Anchor));
+    }
+
+    [Fact]
+    public async Task Update_of_an_item_deleted_right_after_its_commit_is_404()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = await CreateAsync(db, Item("a"));
+        await using var updating = AfterCommit.On(db, async () =>
+        {
+            await using var deleting = postgres.NewContextOn(db);
+            Assert.True((await CreateFaqService(deleting).DeleteAsync(created.Id, ChangeSource.FromAdmin(AdminUser), Ct)).Succeeded);
+        });
+
+        var result = await FaqCommands.Update(created.Id, Item("a", published: false), CreateFaqService(updating), AdminUser, Ct);
+
+        Assert.IsType<NotFound>(result);
     }
 }

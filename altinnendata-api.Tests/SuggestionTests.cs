@@ -1165,6 +1165,23 @@ public class SuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.False(await read.ContentSuggestions.AnyAsync(s => s.Id == id, Ct));
     }
 
+    [Fact]
+    public async Task An_approval_whose_article_is_deleted_right_after_its_commit_returns_404()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var article = await NewArticleAsync(db);
+        var id = await SuggestArticleAsync(db, article.Id, s => WithNorwegian(s, t => t with { Title = "Ny tittel" }));
+        await using var approving = AfterCommit.On(db, async () =>
+        {
+            await using var deleting = postgres.NewContextOn(db);
+            Assert.True((await CreateArticleService(deleting).DeleteAsync(article.Id, Admin, Ct)).Succeeded);
+        });
+
+        var approved = await SuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
+
+        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(approved));
+    }
+
     /// <summary>Waits until another session of the test database is waiting for a lock.</summary>
     private async Task WaitForALockWaitAsync(ApplicationDbContext db)
     {
