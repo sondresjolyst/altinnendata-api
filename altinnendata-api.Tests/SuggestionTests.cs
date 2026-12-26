@@ -281,20 +281,6 @@ public class SuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(ContentSuggestionOutdatedReason.Held, (await ReadSuggestionAsync(db, id)).OutdatedReason);
     }
 
-    /// <summary>Runs <paramref name="change"/> once, right after the first query whose text contains <paramref name="text"/>.</summary>
-    private sealed class AfterQueryContaining(string text, Func<Task> change) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
-    {
-        private int _ran;
-
-        public override async ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(
-            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
-            System.Data.Common.DbDataReader result, CancellationToken cancellationToken = default)
-        {
-            if (command.CommandText.Contains(text, StringComparison.Ordinal) && Interlocked.Exchange(ref _ran, 1) == 0) await change();
-            return result;
-        }
-    }
-
     [Fact]
     public async Task Approve_of_a_snapshot_that_fails_the_for_sale_rule_returns_400_and_stays_pending()
     {

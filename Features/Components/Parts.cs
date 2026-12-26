@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
@@ -67,10 +68,7 @@ namespace altinnendata_api.Features.Components
                 return new(PartCreateStatus.UnknownManufacturer, null);
 
             var name = body.Name.Trim();
-            var duplicateId = await db.ComponentParts
-                .Where(p => p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower())
-                .Select(p => (int?)p.Id)
-                .FirstOrDefaultAsync(ct);
+            var duplicateId = await DuplicateIdAsync(body, name, db, ct);
             if (duplicateId != null)
                 return new(PartCreateStatus.Duplicate, duplicateId);
 
@@ -84,9 +82,24 @@ namespace altinnendata_api.Features.Components
             ApplyTranslations(part, body);
 
             db.ComponentParts.Add(part);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: PartNameIndex })
+            {
+                // Another request created the same part after the check above.
+                db.ChangeTracker.Clear();
+                return new(PartCreateStatus.Duplicate, await DuplicateIdAsync(body, name, db, ct));
+            }
             return new(PartCreateStatus.Created, part.Id);
         }
+
+        private static Task<int?> DuplicateIdAsync(PartInput body, string name, ApplicationDbContext db, CancellationToken ct) =>
+            db.ComponentParts
+                .Where(p => p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower())
+                .Select(p => (int?)p.Id)
+                .FirstOrDefaultAsync(ct);
 
         public static async Task<IResult> Update(int id, PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
@@ -114,13 +127,34 @@ namespace altinnendata_api.Features.Components
             }
             catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
             {
-                // Another request deleted the part after it was read.
-                return TypedResults.NotFound();
+                // Another request deleted the part, or changed a translation this save edits.
+                return await NotFoundIfGoneAsync(id, db, ct) ?? TypedResults.Problem(
+                    "The part changed while saving. Reload and try again.", statusCode: StatusCodes.Status409Conflict);
+            }
+            catch (DbUpdateException ex) when (Postgres(ex)?.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+            {
+                // The part, its category or its manufacturer is gone.
+                return await NotFoundIfGoneAsync(id, db, ct) ?? TypedResults.Problem(
+                    "Unknown category or manufacturer.", statusCode: StatusCodes.Status400BadRequest);
             }
 
             // A delete that committed after the save leaves nothing to read.
             var saved = await LoadAsync(part.Id, db, ct);
             return saved == null ? TypedResults.NotFound() : TypedResults.Ok(ToDto(saved));
+        }
+
+        private static async Task<IResult?> NotFoundIfGoneAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
+            await db.ComponentParts.AnyAsync(p => p.Id == id, ct) ? null : TypedResults.NotFound();
+
+        private const string PartNameIndex = "IX_ComponentParts_CategoryId_ManufacturerId_Name";
+
+        private static PostgresException? Postgres(Exception ex)
+        {
+            for (var e = ex; e != null; e = e.InnerException)
+            {
+                if (e is PostgresException postgres) return postgres;
+            }
+            return null;
         }
 
         public static async Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct)
