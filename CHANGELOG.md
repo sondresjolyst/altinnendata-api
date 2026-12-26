@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.27.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.27.0...v1.27.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **content:** return not found when a saved item is deleted before its read-back ([#257](https://github.com/sondresjolyst/altinnendata-api/issues/257)) ([bdfe626](https://github.com/sondresjolyst/altinnendata-api/commit/bdfe6266b09ba5d2cfcb30326cc08a5be36da3a6)), closes [#252](https://github.com/sondresjolyst/altinnendata-api/issues/252)
+
 ## [1.27.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.26.4...v1.27.0) (2026-12-24)
 
 
