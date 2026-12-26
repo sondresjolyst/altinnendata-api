@@ -36,14 +36,22 @@ namespace altinnendata_api.Features.Components
 
         public static async Task<IResult> Create(PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
+            // The new part is read back before the commit, so a delete from another request cannot remove it first.
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var created = await CreateCoreAsync(body, db, ct);
-            return created.Status switch
+            switch (created.Status)
             {
-                PartCreateStatus.UnknownCategory => TypedResults.Problem("Unknown category.", statusCode: StatusCodes.Status400BadRequest),
-                PartCreateStatus.UnknownManufacturer => TypedResults.Problem("Unknown manufacturer.", statusCode: StatusCodes.Status400BadRequest),
-                PartCreateStatus.Duplicate => TypedResults.Problem("That part already exists in this category.", statusCode: StatusCodes.Status409Conflict),
-                _ => TypedResults.Ok(ToDto(await LoadAsync(created.Id!.Value, db, ct)))
-            };
+                case PartCreateStatus.UnknownCategory:
+                    return TypedResults.Problem("Unknown category.", statusCode: StatusCodes.Status400BadRequest);
+                case PartCreateStatus.UnknownManufacturer:
+                    return TypedResults.Problem("Unknown manufacturer.", statusCode: StatusCodes.Status400BadRequest);
+                case PartCreateStatus.Duplicate:
+                    return TypedResults.Problem("That part already exists in this category.", statusCode: StatusCodes.Status409Conflict);
+            }
+
+            var part = await LoadAsync(created.Id!.Value, db, ct);
+            await transaction.CommitAsync(ct);
+            return TypedResults.Ok(ToDto(part!));
         }
 
         /// <summary>
@@ -100,8 +108,19 @@ namespace altinnendata_api.Features.Components
             part.Details = string.IsNullOrWhiteSpace(body.Details) ? null : body.Details.Trim();
             if (body.Translations != null) ReplaceTranslations(part, body.Translations, db);
 
-            await db.SaveChangesAsync(ct);
-            return TypedResults.Ok(ToDto(await LoadAsync(part.Id, db, ct)));
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException ex) when (!DatabaseAbort.Is(ex))
+            {
+                // Another request deleted the part after it was read.
+                return TypedResults.NotFound();
+            }
+
+            // A delete that committed after the save leaves nothing to read.
+            var saved = await LoadAsync(part.Id, db, ct);
+            return saved == null ? TypedResults.NotFound() : TypedResults.Ok(ToDto(saved));
         }
 
         public static async Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct)
@@ -144,13 +163,13 @@ namespace altinnendata_api.Features.Components
                 part.Translations.Add(new ComponentPartTranslation { Locale = t.Locale, Name = t.Name, Details = t.Details });
         }
 
-        private static async Task<ComponentPart> LoadAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
+        private static async Task<ComponentPart?> LoadAsync(int id, ApplicationDbContext db, CancellationToken ct) =>
             await db.ComponentParts
                 .AsNoTracking()
                 .Include(p => p.Category)
                 .Include(p => p.Manufacturer)
                 .Include(p => p.Translations.OrderBy(t => t.Id))
-                .FirstAsync(p => p.Id == id, ct);
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
 
         internal static PartDto ToDto(ComponentPart part) => new(
             part.Id,
