@@ -1134,8 +1134,10 @@ public class SuggestionTests(PostgresDatabase postgres) : TestBase
         Assert.True(await read.ContentSuggestions.AnyAsync(s => s.Id == kept, Ct));
     }
 
-    [Fact]
-    public async Task A_delete_while_an_approval_holds_the_article_waits_and_both_finish()
+    public static TheoryData<int> Runs() { var d = new TheoryData<int>(); for (var i = 0; i < 50; i++) d.Add(i); return d; }
+
+    [Theory, MemberData(nameof(Runs))]
+    public async Task A_delete_while_an_approval_holds_the_article_waits_and_both_finish(int run)
     {
         await using var db = await postgres.NewContextAsync();
         var article = await NewArticleAsync(db);
@@ -1153,8 +1155,19 @@ public class SuggestionTests(PostgresDatabase postgres) : TestBase
             }))
             .Options);
 
-        var approved = await SuggestionEndpoints.Approve(id, Service(approving), Approver, Ct);
-        var deleted = await delete!;
+        IResult approved;
+        try { approved = await SuggestionEndpoints.Approve(id, Service(approving), Approver, Ct); }
+        catch (Exception ex)
+        {
+            var state = delete == null ? "null" : delete.Status.ToString();
+            string after;
+            try { after = delete == null ? "none" : $"finished {(await delete.WaitAsync(TimeSpan.FromSeconds(10), Ct)).Succeeded}"; }
+            catch (Exception deleteEx) { after = $"threw {deleteEx.GetType().Name}: {deleteEx.Message}"; }
+            throw new InvalidOperationException($"DIAG252 run {run}: Approve threw, delete task was {state}, delete then {after}", ex);
+        }
+        ServiceResult<bool> deleted;
+        try { deleted = await delete!; }
+        catch (Exception ex) { throw new InvalidOperationException($"DIAG252 run {run}: delete threw", ex); }
 
         // The approval commits first. Its answer is 200, or 404 when the delete removed the suggestion before the
         // answer was read back.
