@@ -120,6 +120,39 @@ public class BuildServiceTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Create_of_a_build_deleted_right_after_its_commit_is_not_found()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await using var creating = AfterCommit.On(db, async () =>
+        {
+            await using var deleting = postgres.NewContextOn(db);
+            var id = await deleting.PcBuilds.MaxAsync(b => b.Id, Ct);
+            Assert.True((await CreateBuildService(deleting).DeleteAsync(id, Admin, Ct)).Succeeded);
+        });
+
+        var result = await CreateBuildService(creating).CreateAsync(Input(), Admin, Ct);
+
+        Assert.True(result.NotFound);
+    }
+
+    [Fact]
+    public async Task Update_of_a_build_deleted_right_after_its_commit_is_not_found()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Ok(await CreateBuildService(db).CreateAsync(Input(), Admin, Ct));
+        await using var updating = AfterCommit.On(db, async () =>
+        {
+            await using var deleting = postgres.NewContextOn(db);
+            Assert.True((await CreateBuildService(deleting).DeleteAsync(created.Id, Admin, Ct)).Succeeded);
+        });
+
+        var result = await CreateBuildService(updating).UpdateAsync(created.Id, _ => Input(title: "Ny"), created.UpdatedAt,
+            Admin, BuildWriteRule.Any, null, Ct);
+
+        Assert.True(result.NotFound);
+    }
+
+    [Fact]
     public async Task Update_uses_the_given_summary()
     {
         await using var db = await postgres.NewContextAsync();

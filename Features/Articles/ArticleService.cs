@@ -99,8 +99,7 @@ namespace altinnendata_api.Features.Articles
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
 
-                var created = await ArticleQueries.FindForEditAsync(article.Id, db, ct);
-                return ServiceResult<ArticleAdminDto>.Ok(ArticleMapping.ToAdmin(created!));
+                return ReadBack(await ArticleQueries.FindForEditAsync(article.Id, db, ct));
             }
         }
 
@@ -334,9 +333,12 @@ namespace altinnendata_api.Features.Articles
 
             await versions.CleanUpImagesAsync(ContentEntityTypes.Article, id, dropped.Concat(pruned));
 
-            var updated = await ArticleQueries.FindForEditAsync(id, db, ct);
-            return ServiceResult<ArticleAdminDto>.Ok(ArticleMapping.ToAdmin(updated!));
+            return ReadBack(await ArticleQueries.FindForEditAsync(id, db, ct));
         }
+
+        /// <summary>The saved article as admin sees it. A delete that committed after the save leaves nothing to read.</summary>
+        private static ServiceResult<ArticleAdminDto> ReadBack(ArticleRow? saved) =>
+            saved == null ? ServiceResult<ArticleAdminDto>.Missing() : ServiceResult<ArticleAdminDto>.Ok(ArticleMapping.ToAdmin(saved));
 
         /// <summary>An MCP write never publishes, whatever the input says.</summary>
         private static ArticleInput ForSource(ArticleInput input, ChangeSource source) =>
