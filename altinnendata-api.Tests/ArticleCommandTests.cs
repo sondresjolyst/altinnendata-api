@@ -154,7 +154,7 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
     private static int StatusOf(IResult result) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode!.Value;
 
     [Fact]
-    public async Task Create_of_an_article_deleted_right_after_its_commit_is_404()
+    public async Task Create_of_an_article_deleted_right_after_its_commit_still_answers_with_it()
     {
         await using var db = await postgres.NewContextAsync();
         await using var creating = AfterCommit.On(db, async () =>
@@ -166,7 +166,9 @@ public class ArticleCommandTests(PostgresDatabase postgres) : TestBase
 
         var result = await ArticleCommands.Create(Draft(), CreateArticleService(creating), AdminUser, Ct);
 
-        Assert.IsType<NotFound>(result);
+        var created = Assert.IsType<Created<ArticleAdminDto>>(result).Value!;
+        Assert.Equal("Min første artikkel", created.Translations[0].Title);
+        Assert.False(await db.Articles.AnyAsync(a => a.Id == created.Id, Ct));
     }
 
     [Fact]

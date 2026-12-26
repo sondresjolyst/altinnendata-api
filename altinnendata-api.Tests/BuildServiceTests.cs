@@ -120,7 +120,7 @@ public class BuildServiceTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task Create_of_a_build_deleted_right_after_its_commit_is_not_found()
+    public async Task Create_of_a_build_deleted_right_after_its_commit_still_answers_with_it()
     {
         await using var db = await postgres.NewContextAsync();
         await using var creating = AfterCommit.On(db, async () =>
@@ -130,9 +130,10 @@ public class BuildServiceTests(PostgresDatabase postgres) : TestBase
             Assert.True((await CreateBuildService(deleting).DeleteAsync(id, Admin, Ct)).Succeeded);
         });
 
-        var result = await CreateBuildService(creating).CreateAsync(Input(), Admin, Ct);
+        var created = Ok(await CreateBuildService(creating).CreateAsync(Input(), Admin, Ct));
 
-        Assert.True(result.NotFound);
+        Assert.Equal("Gaming-PC", created.Translations[0].Title);
+        Assert.False(await db.PcBuilds.AnyAsync(b => b.Id == created.Id, Ct));
     }
 
     [Fact]

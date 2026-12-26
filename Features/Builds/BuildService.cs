@@ -90,9 +90,11 @@ namespace altinnendata_api.Features.Builds
             await versions.AddAsync(ContentEntityTypes.Build, build.Id, ContentActions.Create,
                 snapshot, snapshot.ImageIds, source, "Opprettet", ct);
             await db.SaveChangesAsync(ct);
+            // Read inside the transaction, so a delete that lands after the commit cannot hide the new row.
+            var created = await LoadAsync(build.Id, ct);
             await transaction.CommitAsync(ct);
 
-            return await ReadBackAsync(build.Id, ct);
+            return ServiceResult<BuildAdminDto>.Ok(BuildMapping.ToAdmin(created!));
         }
 
         /// <summary>
