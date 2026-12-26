@@ -23,6 +23,8 @@ namespace altinnendata_api.Features.Mcp
 
         public const string UnknownManufacturer = "Unknown manufacturer. Use a manufacturer id from list_catalog or add it with add_manufacturer.";
 
+        public const string MatchRemoved = "A matching part was removed while this one was added. Try again.";
+
         [McpServerTool(Name = "add_manufacturer", Title = "Add a manufacturer", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
         [Description("Adds a manufacturer to the parts catalog, for example Intel or Corsair. A manufacturer with the same name, in any case, is not created again. Its id is returned with existing true. It only adds. It never edits or removes a manufacturer. Returns { id, name, existing }.")]
         [Authorize(Policy = AppKitMcpPolicies.Write)]
@@ -65,6 +67,7 @@ namespace altinnendata_api.Features.Mcp
             {
                 PartCreateStatus.UnknownCategory => ToolResults.Error(UnknownCategory),
                 PartCreateStatus.UnknownManufacturer => ToolResults.Error(UnknownManufacturer),
+                PartCreateStatus.Duplicate when created.Id == null => ToolResults.Error(MatchRemoved),
                 PartCreateStatus.Duplicate => ToolResults.Ok(new { Id = created.Id!.Value, Existing = true }),
                 _ => ToolResults.Ok(new { Id = created.Id!.Value, Existing = false })
             };

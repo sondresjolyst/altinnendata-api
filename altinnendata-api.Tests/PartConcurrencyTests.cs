@@ -1,9 +1,12 @@
+using System.Data.Common;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using altinnendata_api.Features.Components;
+using altinnendata_api.Features.Mcp;
 using altinnendata_api.Models;
+using ModelContextProtocol.Protocol;
 using Xunit;
 
 namespace altinnendata_api.Tests;
@@ -72,8 +75,16 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
 
         await using var updating = postgres.NewContextOn(db);
         var update = Parts.Update(part.Id, Renamed(part), updating, Ct);
-        await WaitForALockWaitAsync(db);
-        await transaction.CommitAsync(Ct);
+        try
+        {
+            await WaitForALockWaitAsync(db);
+        }
+        finally
+        {
+            // The update ends either way before its context is disposed.
+            await transaction.CommitAsync(Ct);
+            await Task.WhenAny(update);
+        }
 
         Assert.IsType<NotFound>(await update);
     }
@@ -91,7 +102,16 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
             await WaitForALockWaitAsync(db);
         }));
 
-        var updated = Assert.IsType<Ok<PartDto>>(await Parts.Update(part.Id, Renamed(part), updating, Ct));
+        Ok<PartDto> updated;
+        try
+        {
+            updated = Assert.IsType<Ok<PartDto>>(await Parts.Update(part.Id, Renamed(part), updating, Ct));
+        }
+        finally
+        {
+            // The delete ends either way before its context is disposed.
+            if (delete != null) await Task.WhenAny(delete);
+        }
 
         Assert.Equal("Pop Air 2", updated.Value!.Name);
         Assert.IsType<NoContent>(await delete!);
@@ -128,6 +148,98 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
         }));
 
         Assert.Equal(StatusCodes.Status409Conflict, Status(await Parts.Update(part.Id, renamed, updating, Ct)));
+    }
+
+    [Fact]
+    public async Task Update_into_a_category_deleted_after_the_checks_returns_400()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var part = await NewPartAsync(db);
+        var target = new ComponentCategory { Key = "case" };
+        db.ComponentCategories.Add(target);
+        await db.SaveChangesAsync(Ct);
+        // The duplicate check is the last check. The target category holds no parts, so its delete does not wait on the
+        // locked part.
+        await using var updating = With(db, new AfterQueryContaining("lower(", async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            await other.ComponentCategories.Where(c => c.Id == target.Id).ExecuteDeleteAsync(Ct);
+        }));
+
+        var result = await Parts.Update(part.Id, new PartInput { CategoryId = target.Id, Name = part.Name }, updating, Ct);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, Status(result));
+    }
+
+    [Fact]
+    public async Task Update_after_a_deadlock_saves_on_the_next_attempt()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var part = await NewPartAsync(db);
+        await DatabaseAbortTrigger.InstallAsync(db, "ComponentParts", 1, Ct);
+
+        await using var updating = postgres.NewContextOn(db);
+        var updated = Assert.IsType<Ok<PartDto>>(await Parts.Update(part.Id, Renamed(part), updating, Ct));
+
+        Assert.Equal("Pop Air 2", updated.Value!.Name);
+    }
+
+    [Fact]
+    public async Task Delete_after_a_deadlock_deletes_on_the_next_attempt()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var part = await NewPartAsync(db);
+        // Deleting the part sets the build component's part to null, which is the UPDATE the trigger fails once.
+        var build = new PcBuild { Slug = "pc", Components = [new PcBuildComponent { ComponentPartId = part.Id, Name = "Pop Air" }] };
+        db.PcBuilds.Add(build);
+        await db.SaveChangesAsync(Ct);
+        await DatabaseAbortTrigger.InstallAsync(db, "PcBuildComponents", 1, Ct);
+
+        await using var deleting = postgres.NewContextOn(db);
+        Assert.IsType<NoContent>(await Parts.Delete(part.Id, deleting, Ct));
+
+        Assert.False(await db.ComponentParts.AnyAsync(p => p.Id == part.Id, Ct));
+    }
+
+    [Fact]
+    public async Task Mcp_add_whose_matching_part_is_removed_before_it_is_read_is_a_tool_error()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var input = new PartInput { CategoryId = await NewCategoryAsync(db), ManufacturerId = await NewManufacturerAsync(db), Name = "Pop Air" };
+        var otherId = 0;
+        // Another request adds the same part right after the duplicate check, and removes it again once this insert
+        // has failed on the unique index.
+        await using var adding = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(db.Database.GetConnectionString())
+            .AddInterceptors(
+                new AfterQueryContaining("lower(", async () =>
+                {
+                    await using var other = postgres.NewContextOn(db);
+                    otherId = (await NewPartAsync(other, input)).Id;
+                }),
+                new AfterFailedCommand(async () =>
+                {
+                    await using var other = postgres.NewContextOn(db);
+                    Assert.IsType<NoContent>(await Parts.Delete(otherId, other, Ct));
+                }))
+            .Options);
+        var tools = new CatalogWriteTools(adding, new ManufacturerValidator(), new PartValidator());
+
+        var result = await tools.AddCatalogPart(input.CategoryId, input.Name, input.ManufacturerId, ct: Ct);
+
+        Assert.True(result.IsError);
+        Assert.Equal(CatalogWriteTools.MatchRemoved, Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+    }
+
+    /// <summary>Runs <paramref name="change"/> once, right after the first command of a context fails.</summary>
+    private sealed class AfterFailedCommand(Func<Task> change) : DbCommandInterceptor
+    {
+        private int _ran;
+
+        public override async Task CommandFailedAsync(DbCommand command, CommandErrorEventData eventData, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _ran, 1) == 0) await change();
+        }
     }
 
     [Fact]
@@ -186,7 +298,8 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
             Assert.IsType<NoContent>(await Parts.Delete(id, deleting, Ct));
         });
 
-        // The translation makes EF wrap SaveChanges in a transaction, so the commit hook fires.
+        // The hook fires on the commit of the transaction Create opens. The translation makes the save open one of its
+        // own too, so a Create without that transaction fails this test instead of skipping the hook.
         var created = Assert.IsType<Ok<PartDto>>(await Parts.Create(new PartInput
         {
             CategoryId = categoryId,

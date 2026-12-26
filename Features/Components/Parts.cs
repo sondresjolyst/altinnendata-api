@@ -35,11 +35,19 @@ namespace altinnendata_api.Features.Components
             return TypedResults.Ok(parts.Select(ToDto));
         }
 
-        public static async Task<IResult> Create(PartInput body, ApplicationDbContext db, CancellationToken ct)
+        private const int MaxSaveAttempts = 3;
+        private const string PartNameIndex = "IX_ComponentParts_CategoryId_ManufacturerId_Name";
+        private const string CategoryForeignKey = "FK_ComponentParts_ComponentCategories_CategoryId";
+        private const string ManufacturerForeignKey = "FK_ComponentParts_ComponentManufacturers_ManufacturerId";
+
+        public static Task<IResult> Create(PartInput body, ApplicationDbContext db, CancellationToken ct) =>
+            WithRetryAsync(db, () => CreateOnceAsync(body, db, ct));
+
+        private static async Task<IResult> CreateOnceAsync(PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
             // The new part is read back before the commit, so a delete from another request cannot remove it first.
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            var created = await CreateCoreAsync(body, db, ct);
+            var created = await CreatePartAsync(body, db, ct);
             if (created.Status != PartCreateStatus.Created) return Problem(created.Status);
 
             var part = await LoadAsync(created.Id!.Value, db, ct);
@@ -51,7 +59,10 @@ namespace altinnendata_api.Features.Components
         /// Creates a part from validated input, unless the category or manufacturer is unknown or a part with the same
         /// category, manufacturer and name (any case) exists. Shared by admin and the MCP catalog tool.
         /// </summary>
-        public static async Task<PartCreateResult> CreateCoreAsync(PartInput body, ApplicationDbContext db, CancellationToken ct)
+        public static Task<PartCreateResult> CreateCoreAsync(PartInput body, ApplicationDbContext db, CancellationToken ct) =>
+            WithRetryAsync(db, () => CreatePartAsync(body, db, ct));
+
+        private static async Task<PartCreateResult> CreatePartAsync(PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
             var name = body.Name.Trim();
             if (await CheckAsync(body, name, null, db, ct) is { } failed) return failed;
@@ -78,7 +89,10 @@ namespace altinnendata_api.Features.Components
             return new(PartCreateStatus.Created, part.Id);
         }
 
-        public static async Task<IResult> Update(int id, PartInput body, ApplicationDbContext db, CancellationToken ct)
+        public static Task<IResult> Update(int id, PartInput body, ApplicationDbContext db, CancellationToken ct) =>
+            WithRetryAsync(db, () => UpdateOnceAsync(id, body, db, ct));
+
+        private static async Task<IResult> UpdateOnceAsync(int id, PartInput body, ApplicationDbContext db, CancellationToken ct)
         {
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             // Other updates and deletes of the part wait until this one commits.
@@ -110,7 +124,10 @@ namespace altinnendata_api.Features.Components
             return TypedResults.Ok(ToDto(saved!));
         }
 
-        public static async Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct)
+        public static Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct) =>
+            WithRetryAsync(db, () => DeleteOnceAsync(id, db, ct));
+
+        private static async Task<IResult> DeleteOnceAsync(int id, ApplicationDbContext db, CancellationToken ct)
         {
             var part = await db.ComponentParts.FindAsync([id], ct);
             if (part == null) return TypedResults.NotFound();
@@ -126,6 +143,25 @@ namespace altinnendata_api.Features.Components
                 return TypedResults.NotFound();
             }
             return TypedResults.NoContent();
+        }
+
+        /// <summary>
+        /// Runs <paramref name="write"/> again when Postgres ends it with a deadlock or a serialization failure, which
+        /// saved nothing. Each attempt starts from an empty change tracker and opens its own transaction.
+        /// </summary>
+        private static async Task<T> WithRetryAsync<T>(ApplicationDbContext db, Func<Task<T>> write)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await write();
+                }
+                catch (Exception ex) when (DatabaseAbort.Is(ex) && attempt < MaxSaveAttempts)
+                {
+                    db.ChangeTracker.Clear();
+                }
+            }
         }
 
         /// <summary>
@@ -151,14 +187,13 @@ namespace altinnendata_api.Features.Components
 
         /// <summary>
         /// The check a constraint refused after <see cref="CheckAsync"/> passed, because another request created the
-        /// same part or deleted the category or manufacturer in between. Null for any other failure.
+        /// same part or deleted the category or manufacturer in between. Null for any other failure, which is thrown.
         /// </summary>
         private static PartCreateStatus? ConstraintFailure(DbUpdateException ex) => Postgres(ex) switch
         {
-            { SqlState: PostgresErrorCodes.UniqueViolation } => PartCreateStatus.Duplicate,
-            { SqlState: PostgresErrorCodes.ForeignKeyViolation, ConstraintName: "FK_ComponentParts_ComponentManufacturers_ManufacturerId" }
-                => PartCreateStatus.UnknownManufacturer,
-            { SqlState: PostgresErrorCodes.ForeignKeyViolation } => PartCreateStatus.UnknownCategory,
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: PartNameIndex } => PartCreateStatus.Duplicate,
+            { SqlState: PostgresErrorCodes.ForeignKeyViolation, ConstraintName: CategoryForeignKey } => PartCreateStatus.UnknownCategory,
+            { SqlState: PostgresErrorCodes.ForeignKeyViolation, ConstraintName: ManufacturerForeignKey } => PartCreateStatus.UnknownManufacturer,
             _ => null
         };
 
