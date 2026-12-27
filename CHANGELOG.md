@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.27.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.27.1...v1.27.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **content:** read a created article or build back before the commit ([#260](https://github.com/sondresjolyst/altinnendata-api/issues/260)) ([84dde37](https://github.com/sondresjolyst/altinnendata-api/commit/84dde377d0fea50e8a3a34995a16d6140376d385))
+* **parts:** answer 404 when a part is deleted during an update ([#262](https://github.com/sondresjolyst/altinnendata-api/issues/262)) ([a053309](https://github.com/sondresjolyst/altinnendata-api/commit/a0533098f0588af9c48102cd3c485bbf13368657)), closes [#258](https://github.com/sondresjolyst/altinnendata-api/issues/258)
+
 ## [1.27.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.27.0...v1.27.1) (2026-12-26)
 
 
