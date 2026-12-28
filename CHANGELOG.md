@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.28.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.27.2...v1.28.0) (2026-12-28)
+
+
+### Features
+
+* **settings:** store the company country ([#268](https://github.com/sondresjolyst/altinnendata-api/issues/268)) ([0c09f33](https://github.com/sondresjolyst/altinnendata-api/commit/0c09f3371b32cbf4e3ba8c3397f8b26a3906b7f5))
+
+
+### Dependencies
+
+* **docker:** update mcr.microsoft.com/dotnet/aspnet from 5cc5fe8 to 7307feb ([a71baa2](https://github.com/sondresjolyst/altinnendata-api/commit/a71baa22cfd62213faf1b05f05a85257c35fbd6d))
+* **docker:** update mcr.microsoft.com/dotnet/sdk from 2a66030 to d50f6bd ([a71baa2](https://github.com/sondresjolyst/altinnendata-api/commit/a71baa22cfd62213faf1b05f05a85257c35fbd6d))
+* **nuget:** update Mapster from 10.0.14 to 10.0.15 ([8e2b873](https://github.com/sondresjolyst/altinnendata-api/commit/8e2b8732db5f63bf7f58b69572c77d792fda3163))
+* **nuget:** update Mapster.DependencyInjection from 10.0.14 to 10.0.15 ([8e2b873](https://github.com/sondresjolyst/altinnendata-api/commit/8e2b8732db5f63bf7f58b69572c77d792fda3163))
+* **nuget:** update Markdig from 1.6.0 to 1.8.0 ([8e2b873](https://github.com/sondresjolyst/altinnendata-api/commit/8e2b8732db5f63bf7f58b69572c77d792fda3163))
+
 ## [1.27.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.27.1...v1.27.2) (2026-12-26)
 
 
