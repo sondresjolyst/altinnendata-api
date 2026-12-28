@@ -147,6 +147,16 @@ public class OrderDocumentsTests
     }
 
     [Theory]
+    [InlineData("Norge", "Mårvegen 21a, 4347 Lye, Norge")]
+    [InlineData("", "Mårvegen 21a, 4347 Lye")]
+    public void WithdrawalForm_EndsTheSellerAddress_WithTheCountry_OnceItIsSet(string country, string address)
+    {
+        var seller = new AppSettings { StreetAddress = "Mårvegen 21a", PostalCode = "4347", AddressLocality = "Lye", AddressCountry = country };
+
+        Assert.Equal([address], OrderDocuments.WithdrawalFormRequest(NewOrder(), seller).Seller.AddressLines);
+    }
+
+    [Theory]
     [InlineData(true, "123 456 789", "123 456 789 MVA")]
     [InlineData(false, "123 456 789", "123 456 789")]
     [InlineData(true, "", "")]
