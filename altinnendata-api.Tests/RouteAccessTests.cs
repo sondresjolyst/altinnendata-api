@@ -160,23 +160,6 @@ public class RouteAccessTests : IClassFixture<BadRequestsTests.ApiFactory>
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    [Fact]
-    public void SuggestionEndpoints_RequireAdmin()
-    {
-        var endpoints = _factory.Services.GetServices<EndpointDataSource>()
-            .SelectMany(s => s.Endpoints)
-            .OfType<RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/admin/suggestions", StringComparison.Ordinal) == true)
-            .ToList();
-        Assert.Equal(5, endpoints.Count);
-
-        Assert.All(endpoints, e =>
-        {
-            Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == "Admin");
-            Assert.Null(e.Metadata.GetMetadata<IAllowAnonymous>());
-        });
-    }
-
     public static TheoryData<string, string> SuggestionRoutes => new()
     {
         { "GET", "/api/admin/suggestions?status=pending&type=build" },

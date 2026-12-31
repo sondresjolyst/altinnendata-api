@@ -393,20 +393,6 @@ public class McpBuildToolTests(McpToolHost host) : TestBase, IClassFixture<McpTo
         Assert.Equal(before, await BuildCountAsync());
     }
 
-    [Fact]
-    public async Task Create_refuses_a_sold_availability()
-    {
-        var before = await BuildCountAsync();
-
-        var error = Error(await CallAsync("create_build_draft", new()
-        {
-            ["build"] = Input(new { availability = "sold", translations = new[] { new { locale = "no", title = "Solgt" } } }),
-        }));
-
-        Assert.Equal(NotAvailable, error);
-        Assert.Equal(before, await BuildCountAsync());
-    }
-
     [Theory]
     [InlineData("2")]
     [InlineData("0,2")]

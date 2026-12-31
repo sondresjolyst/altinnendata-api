@@ -96,6 +96,16 @@ public class BuildSnapshotFieldsTests
         Assert.Equal(12000, applied.PriceNok);
         Assert.Equal("gaming", applied.Category);
         Assert.Equal(6, Assert.Single(applied.Components).ComponentConditionId);
+
+        // Every field a proposal changes lands in its own field.
+        var everything = Build() with
+        {
+            Category = null, Availability = "Sold", BuildClassId = 2, PriceNok = 9000, BuiltOn = new DateOnly(2025, 6, 7),
+            SoldOn = new DateOnly(2026, 2, 3), FinnUrl = "https://finn.no/1", Published = false, SortOrder = 4,
+            Components = [Part(6)], ImageIds = ["b"],
+            Translations = [new BuildSnapshotTranslation("no", "Ny", "Ny kort", "Ny lang")]
+        };
+        Assert.Empty(BuildSnapshotFields.Changed(everything, BuildSnapshotFields.Apply(Build(), everything, BuildSnapshotFields.Changed(Build(), everything))));
     }
 
     [Fact]

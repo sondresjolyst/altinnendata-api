@@ -34,14 +34,15 @@ public class BuildClassTests : TestBase
     }
 
     [Fact]
-    public async Task Create_DuplicateKey_IsRejected()
+    public async Task Create_DuplicateKey_InAnotherCaseOrWithSpaces_IsRejected()
     {
         await using var db = CreateDbContext();
         await BuildClassEndpoints.Create(Input(), db, default);
 
-        var again = await BuildClassEndpoints.Create(Input(), db, default);
+        var again = await BuildClassEndpoints.Create(Input(" Budsjett "), db, default);
 
         Assert.Equal(StatusCodes.Status409Conflict, Assert.IsType<ProblemHttpResult>(again).StatusCode);
+        Assert.Equal(1, await db.BuildClasses.CountAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]

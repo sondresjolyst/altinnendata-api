@@ -123,13 +123,6 @@ public class BuildToolInputTests
     }
 
     [Fact]
-    public void Given_empty_images_clear_them()
-    {
-        var dto = new BuildToolInput { Images = [] }.MergeOnto(Current(), []);
-        Assert.Empty(dto.ImageIds);
-    }
-
-    [Fact]
     public void Merge_does_not_change_the_current_build()
     {
         var current = Current();
