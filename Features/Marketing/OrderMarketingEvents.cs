@@ -11,8 +11,8 @@ namespace altinnendata_api.Features.Marketing
     /// Sends the server-side Purchase event of each reserved or paid order whose buyer consented to marketing, to Meta,
     /// to TikTok and to Google Analytics, each on its own. A platform without its pixel ID, measurement ID, token or API
     /// secret is skipped and tried again on a later run. Google Analytics gets only orders with a client id. No event
-    /// is sent later than <see cref="MarketingCapture.SendDeadline"/> after the reservation, inside the platforms'
-    /// deduplication window, nor after <see cref="Order.MarketingEventsDueBy"/>. Each try is claimed on the
+    /// is sent later than <see cref="MarketingCapture.SendDeadline"/> after the reservation, inside the deduplication
+    /// window of Meta and TikTok, nor after <see cref="Order.MarketingEventsDueBy"/>. Each try is claimed on the
     /// order first, so two instances never send the same try. Each run reads the consent log again for every order
     /// that can still send, and once more right before each call. A withdrawn or expired consent clears the stored
     /// ids. Once every platform is done, or either deadline has passed, the ids, IP address, user agent and page are

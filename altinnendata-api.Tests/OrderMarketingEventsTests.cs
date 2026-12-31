@@ -288,7 +288,29 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
 
         var parameters = JsonNode.Parse(Assert.Single(_fake.To("ga.test")).Body)!["events"]![0]!["params"]!.AsObject();
         Assert.False(parameters.ContainsKey("shipping"));
+        Assert.False(parameters.ContainsKey("tax"));
         Assert.Equal(12990m, (decimal)parameters["value"]!);
+    }
+
+    [Fact]
+    public async Task GoogleAnalytics_SendsValueAndShipping_WithoutVat_AndTheVatAsTax()
+    {
+        await using var db = await postgres.NewContextAsync();
+        // 25 % VAT in 12 990,02 kr is 2 598,004 kr, so the VAT rounds down to whole øre and the net price takes the rest.
+        await SeedAsync(db, o => { o.VatRateBasisPoints = 2500; o.BuildPriceInOre = 1_299_002; o.TotalInOre = 1_299_002 + o.DeliveryPriceInOre; }, ga: true);
+        await using var services = Services(db);
+
+        await RunAsync(services, Now);
+
+        var parameters = JsonNode.Parse(Assert.Single(_fake.To("ga.test")).Body)!["events"]![0]!["params"]!.AsObject();
+        var value = (decimal)parameters["value"]!;
+        var shipping = (decimal)parameters["shipping"]!;
+        var tax = (decimal)parameters["tax"]!;
+        Assert.Equal(10392.02m, value);
+        Assert.Equal(10392.02m, (decimal)parameters["items"]![0]!["price"]!);
+        Assert.Equal(400.40m, shipping);
+        Assert.Equal(2598.00m + 100.10m, tax);
+        Assert.Equal(13490.52m, value + shipping + tax);
     }
 
     public static TheoryData<string, string> GaSkips => new()
