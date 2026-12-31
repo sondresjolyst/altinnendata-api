@@ -171,8 +171,7 @@ namespace altinnendata_api.Features.Mcp
                 return "The image URL must use https.";
             }
 
-            var host = uri.Host.TrimStart('[').TrimEnd(']');
-            if (IPAddress.TryParse(host, out var address) && !AppKitSafeHttp.IsPublicAddress(address))
+            if (IPAddress.TryParse(uri.Host, out var address) && !AppKitSafeHttp.IsPublicAddress(address))
             {
                 return "The image URL must point to a public address.";
             }
