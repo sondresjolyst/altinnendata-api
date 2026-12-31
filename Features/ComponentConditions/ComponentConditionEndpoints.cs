@@ -24,14 +24,20 @@ namespace altinnendata_api.Features.ComponentConditions
         public static async Task<IResult> Create(ComponentConditionInput body, ApplicationDbContext db, CancellationToken ct)
         {
             var key = body.Key.Trim().ToLowerInvariant();
-            if (await db.ComponentConditions.AnyAsync(c => c.Key == key, ct))
-                return TypedResults.Problem("A condition with that key already exists.", statusCode: StatusCodes.Status409Conflict);
+            if (await db.ComponentConditions.AnyAsync(c => c.Key == key, ct)) return KeyTaken();
 
             var condition = new ComponentCondition { Key = key, SortOrder = body.SortOrder };
             ApplyTranslations(condition, body);
 
             db.ComponentConditions.Add(condition);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (IsKeyConflict(ex))
+            {
+                return KeyTaken();
+            }
             return TypedResults.Ok(ToDto(condition, Locales.Default));
         }
 
@@ -41,8 +47,7 @@ namespace altinnendata_api.Features.ComponentConditions
             if (condition == null) return TypedResults.NotFound();
 
             var key = body.Key.Trim().ToLowerInvariant();
-            if (await db.ComponentConditions.AnyAsync(c => c.Id != id && c.Key == key, ct))
-                return TypedResults.Problem("A condition with that key already exists.", statusCode: StatusCodes.Status409Conflict);
+            if (await db.ComponentConditions.AnyAsync(c => c.Id != id && c.Key == key, ct)) return KeyTaken();
 
             condition.Key = key;
             condition.SortOrder = body.SortOrder;
@@ -51,7 +56,14 @@ namespace altinnendata_api.Features.ComponentConditions
             condition.Translations.Clear();
             ApplyTranslations(condition, body);
 
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (IsKeyConflict(ex))
+            {
+                return KeyTaken();
+            }
             return TypedResults.Ok(ToDto(condition, Locales.Default));
         }
 
@@ -65,6 +77,15 @@ namespace altinnendata_api.Features.ComponentConditions
             await db.SaveChangesAsync(ct);
             return TypedResults.NoContent();
         }
+
+        private const string KeyIndex = "IX_ComponentConditions_Key";
+
+        /// <summary>Another request took the key between the check and the save.</summary>
+        private static bool IsKeyConflict(DbUpdateException ex) =>
+            PostgresError.IsUniqueViolation(ex, KeyIndex);
+
+        private static IResult KeyTaken() =>
+            TypedResults.Problem("A condition with that key already exists.", statusCode: StatusCodes.Status409Conflict);
 
         private static void ApplyTranslations(ComponentCondition condition, ComponentConditionInput body)
         {

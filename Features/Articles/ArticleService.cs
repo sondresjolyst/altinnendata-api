@@ -81,7 +81,7 @@ namespace altinnendata_api.Features.Articles
                     if (explicitSlug != null || attempt == MaxSaveAttempts) return SlugTaken();
                     continue;
                 }
-                catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+                catch (DbUpdateException ex) when (PostgresError.IsUniqueViolation(ex))
                 {
                     db.ChangeTracker.Clear();
                     return ArticleChanged();
@@ -301,7 +301,7 @@ namespace altinnendata_api.Features.Articles
                 {
                     return SlugTaken();
                 }
-                catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+                catch (DbUpdateException ex) when (PostgresError.IsUniqueViolation(ex))
                 {
                     return ArticleChanged();
                 }
@@ -559,20 +559,9 @@ namespace altinnendata_api.Features.Articles
         private static readonly HashSet<string> SlugConstraints = ["IX_Articles_Slug", "PK_ArticleSlugRedirects"];
 
         private static bool IsSlugConflict(Exception ex) =>
-            Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: { } name } && SlugConstraints.Contains(name);
+            PostgresError.Find(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: { } name } && SlugConstraints.Contains(name);
 
-        private static bool IsUniqueViolation(Exception ex) => Postgres(ex)?.SqlState == PostgresErrorCodes.UniqueViolation;
-
-        private static bool IsForeignKeyViolation(Exception ex) => Postgres(ex)?.SqlState == PostgresErrorCodes.ForeignKeyViolation;
-
-        private static PostgresException? Postgres(Exception ex)
-        {
-            for (var e = ex; e != null; e = e.InnerException)
-            {
-                if (e is PostgresException postgres) return postgres;
-            }
-            return null;
-        }
+        private static bool IsForeignKeyViolation(Exception ex) => PostgresError.Find(ex)?.SqlState == PostgresErrorCodes.ForeignKeyViolation;
 
         private static ServiceResult<ArticleAdminDto> SlugTaken() =>
             ServiceResult<ArticleAdminDto>.Conflicted("Another article already uses that slug, or used it before.");

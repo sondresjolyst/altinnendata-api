@@ -1,7 +1,6 @@
 using System.Text.Json;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.ContentVersions;
 using altinnendata_api.Features.Suggestions;
@@ -242,7 +241,7 @@ namespace altinnendata_api.Features.Faq
                 {
                     return AnchorTaken();
                 }
-                catch (DbUpdateException ex) when (Postgres(ex)?.SqlState == PostgresErrorCodes.UniqueViolation)
+                catch (DbUpdateException ex) when (PostgresError.IsUniqueViolation(ex))
                 {
                     return ItemChanged();
                 }
@@ -358,16 +357,7 @@ namespace altinnendata_api.Features.Faq
         private static string CleanAnswer(string answer) => answer.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
 
         private static bool IsAnchorConflict(Exception ex) =>
-            Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: AnchorIndex };
-
-        private static PostgresException? Postgres(Exception ex)
-        {
-            for (var e = ex; e != null; e = e.InnerException)
-            {
-                if (e is PostgresException postgres) return postgres;
-            }
-            return null;
-        }
+            PostgresError.IsUniqueViolation(ex, AnchorIndex);
 
         private static ServiceResult<FaqAdminDto> AnchorTaken() =>
             ServiceResult<FaqAdminDto>.Conflicted("Another question already uses that anchor.");

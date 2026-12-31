@@ -189,22 +189,13 @@ namespace altinnendata_api.Features.Components
         /// The check a constraint refused after <see cref="CheckAsync"/> passed, because another request created the
         /// same part or deleted the category or manufacturer in between. Null for any other failure, which is thrown.
         /// </summary>
-        private static PartCreateStatus? ConstraintFailure(DbUpdateException ex) => Postgres(ex) switch
+        private static PartCreateStatus? ConstraintFailure(DbUpdateException ex) => PostgresError.Find(ex) switch
         {
             { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: PartNameIndex } => PartCreateStatus.Duplicate,
             { SqlState: PostgresErrorCodes.ForeignKeyViolation, ConstraintName: CategoryForeignKey } => PartCreateStatus.UnknownCategory,
             { SqlState: PostgresErrorCodes.ForeignKeyViolation, ConstraintName: ManufacturerForeignKey } => PartCreateStatus.UnknownManufacturer,
             _ => null
         };
-
-        private static PostgresException? Postgres(Exception ex)
-        {
-            for (var e = ex; e != null; e = e.InnerException)
-            {
-                if (e is PostgresException postgres) return postgres;
-            }
-            return null;
-        }
 
         private static IResult Problem(PartCreateStatus status) => status switch
         {

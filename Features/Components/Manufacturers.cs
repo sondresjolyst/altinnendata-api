@@ -36,7 +36,17 @@ namespace altinnendata_api.Features.Components
 
             var manufacturer = new ComponentManufacturer { Name = name };
             db.ComponentManufacturers.Add(manufacturer);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (IsNameConflict(ex))
+            {
+                db.ChangeTracker.Clear();
+                var other = await db.ComponentManufacturers.FirstOrDefaultAsync(m => m.Name.ToLower() == name.ToLower(), ct);
+                if (other == null) throw;
+                return (other, true);
+            }
             return (manufacturer, false);
         }
 
@@ -46,13 +56,28 @@ namespace altinnendata_api.Features.Components
             var manufacturer = await db.ComponentManufacturers.FindAsync([id], ct);
             if (manufacturer == null) return TypedResults.NotFound();
 
-            if (await db.ComponentManufacturers.AnyAsync(m => m.Id != id && m.Name.ToLower() == name.ToLower(), ct))
-                return TypedResults.Problem("A manufacturer with that name already exists.", statusCode: StatusCodes.Status409Conflict);
+            if (await db.ComponentManufacturers.AnyAsync(m => m.Id != id && m.Name.ToLower() == name.ToLower(), ct)) return NameTaken();
 
             manufacturer.Name = name;
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (IsNameConflict(ex))
+            {
+                return NameTaken();
+            }
             return TypedResults.Ok(new ManufacturerDto(manufacturer.Id, manufacturer.Name));
         }
+
+        private const string NameIndex = "IX_ComponentManufacturers_LowerName";
+
+        /// <summary>Another request saved a manufacturer with the same name in any case between the check and the save.</summary>
+        private static bool IsNameConflict(DbUpdateException ex) =>
+            PostgresError.IsUniqueViolation(ex, NameIndex);
+
+        private static IResult NameTaken() =>
+            TypedResults.Problem("A manufacturer with that name already exists.", statusCode: StatusCodes.Status409Conflict);
 
         public static async Task<IResult> Delete(int id, ApplicationDbContext db, CancellationToken ct)
         {

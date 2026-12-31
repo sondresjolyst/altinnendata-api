@@ -1,7 +1,7 @@
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using SjolystInnovation.AppKit.Email;
+using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
 using altinnendata_api.Models.Admin;
 using altinnendata_api.Models.Shop;
@@ -286,7 +286,7 @@ namespace altinnendata_api.Features.Shop
                     await db.SaveChangesAsync(ct);
                     log.LogWarning("Order {OrderId}: {GaveUpOn} used all its tries, the owner is told", id, key);
                 }
-                catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+                catch (DbUpdateException ex) when (PostgresError.IsUniqueViolation(ex))
                 {
                     // Another instance added it first.
                 }

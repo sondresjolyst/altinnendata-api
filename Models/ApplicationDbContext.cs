@@ -495,9 +495,8 @@ namespace altinnendata_api.Models
                 .HasForeignKey(t => t.PcBuildComponentId)
                 .OnDelete(DeleteBehavior.Cascade);
 
-            modelBuilder.Entity<ComponentManufacturer>()
-                .HasIndex(m => m.Name)
-                .IsUnique();
+            // A manufacturer name is unique in any case. EF Core cannot model an index on lower("Name"), so the
+            // ManufacturerNameIgnoresCase migration creates it in SQL.
 
             modelBuilder.Entity<ComponentPart>()
                 .HasIndex(p => new { p.CategoryId, p.ManufacturerId, p.Name })
