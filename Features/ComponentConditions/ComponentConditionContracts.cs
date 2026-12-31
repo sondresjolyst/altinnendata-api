@@ -33,7 +33,7 @@ namespace altinnendata_api.Features.ComponentConditions
                 .WithMessage($"A name for the default locale ({Locales.Default}) is required.");
 
             RuleFor(x => x.Translations)
-                .Must(list => list.Select(t => t.Locale.ToLowerInvariant()).Distinct().Count() == list.Count)
+                .Must(list => list.Select(t => t.Locale?.ToLowerInvariant()).Distinct().Count() == list.Count)
                 .WithMessage("Each locale may only appear once.");
 
             RuleForEach(x => x.Translations).ChildRules(t =>

@@ -43,6 +43,22 @@ public class ComponentConflictTests(PostgresDatabase postgres)
         Assert.Contains(result.Errors, e => e.ErrorMessage == "Each locale may only appear once.");
     }
 
+    [Theory]
+    [InlineData("category")]
+    [InlineData("condition")]
+    public void Translation_without_a_locale_is_refused(string kind)
+    {
+        var result = kind == "category"
+            ? new CategoryValidator().Validate(Category("cooler", [new("no", "Kjøler"), new(null!, "Cooler")]))
+            : new ComponentConditionValidator().Validate(new ComponentConditionInput
+            {
+                Key = "brukt",
+                Translations = [new("no", "Brukt"), new(null!, "Used")]
+            });
+
+        Assert.Contains("Translations[1].Locale", result.ToDictionary().Keys);
+    }
+
     [Fact]
     public async Task Category_create_racing_another_create_of_the_same_key_returns_409()
     {
