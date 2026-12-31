@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.30.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.29.0...v1.30.0) (2026-12-31)
+
+
+### Features
+
+* **contact:** store where the customer heard about us ([#281](https://github.com/sondresjolyst/altinnendata-api/issues/281)) ([4c75285](https://github.com/sondresjolyst/altinnendata-api/commit/4c752855a87782f5f28acb35e61192d122ff6c85))
+
 ## [1.29.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.28.1...v1.29.0) (2026-12-31)
 
 
