@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using altinnendata_api.Constants;
 using altinnendata_api.Features.Contact;
@@ -212,6 +213,49 @@ public class EnquiryJobsTests(PostgresDatabase postgres)
             Assert.True(saved[id].OwnerRemoved);
         }
         Assert.False(saved[unassigned.Id].OwnerRemoved);
+    }
+
+    private sealed class FixedTime(DateTime utc) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(utc);
+    }
+
+    private sealed class OneContext(ApplicationDbContext db) : IServiceScopeFactory, IServiceScope, IServiceProvider
+    {
+        public IServiceScope CreateScope() => this;
+        public IServiceProvider ServiceProvider => this;
+        public object? GetService(Type serviceType) => serviceType == typeof(ApplicationDbContext) ? db : null;
+        // The test owns the context.
+        public void Dispose() { }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunOnce_PurgesOldEnquiries_EvenWhenTheOwnerReleaseFails(bool releaseFails)
+    {
+        await using var db = await postgres.NewContextAsync();
+        var old = NewEnquiry(Now.AddDays(-366));
+        var recent = NewEnquiry(Now.AddDays(-364));
+        var orphaned = NewEnquiry(Now);
+        db.Users.Add(NewUser("gone"));
+        orphaned.AssignedUserId = "gone";
+        db.Enquiries.AddRange(old, recent, orphaned);
+        await db.SaveChangesAsync(Ct);
+        if (releaseFails)
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION fail_release() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'release refused'; END $$ LANGUAGE plpgsql;
+                CREATE TRIGGER fail_release BEFORE UPDATE ON "Enquiries" FOR EACH ROW EXECUTE FUNCTION fail_release();
+                """, Ct);
+        var log = new ListLogger<EnquiryRetentionService>();
+
+        await new EnquiryRetentionService(new OneContext(db), new FixedTime(Now), log).RunOnceAsync(Ct);
+
+        db.ChangeTracker.Clear();
+        var left = await db.Enquiries.AsNoTracking().ToDictionaryAsync(e => e.Id, Ct);
+        Assert.Equal([recent.Id, orphaned.Id], left.Keys.Order());
+        Assert.Equal(releaseFails ? "gone" : null, left[orphaned.Id].AssignedUserId);
+        Assert.Equal(releaseFails ? 1 : 0, log.Entries.Count(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Error));
     }
 
     private static User NewUser(string id) => new()

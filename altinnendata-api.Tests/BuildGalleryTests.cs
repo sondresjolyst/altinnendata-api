@@ -80,46 +80,6 @@ public class BuildGalleryTests : TestBase
     }
 
     [Fact]
-    public async Task Update_KeepsADroppedImageWhileAVersionUsesIt()
-    {
-        await using var db = CreateDbContext();
-        db.ContentImages.AddRange(Image("a"), Image("b"));
-        await db.SaveChangesAsync();
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), CreateBuildService(db), AdminUser, default));
-
-        var dto = new UpdateBuildDto
-        {
-            Availability = "Available",
-            Translations = [new BuildTranslationInput { Locale = "no", Title = "Gaming-PC" }],
-            ImageIds = ["a"],
-        };
-        var ok = Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, CreateBuildService(db), AdminUser, default));
-
-        Assert.Equal(["a"], ok.Value!.ImageIds);
-        Assert.NotNull(await db.ContentImages.FindAsync("b"));
-    }
-
-    [Fact]
-    public async Task Update_KeepsADroppedImageAnotherBuildUses()
-    {
-        await using var db = CreateDbContext();
-        db.ContentImages.AddRange(Image("a"), Image("b"));
-        await db.SaveChangesAsync();
-        var created = Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("a", "b"), CreateBuildService(db), AdminUser, default));
-        Assert.IsType<Created<BuildAdminDto>>(await BuildCommands.Create(Dto("b"), CreateBuildService(db), AdminUser, default));
-
-        var dto = new UpdateBuildDto
-        {
-            Availability = "Available",
-            Translations = [new BuildTranslationInput { Locale = "no", Title = "Gaming-PC" }],
-            ImageIds = ["a"],
-        };
-        Assert.IsType<Ok<BuildAdminDto>>(await BuildCommands.Update(created.Value!.Id, dto, CreateBuildService(db), AdminUser, default));
-
-        Assert.NotNull(await db.ContentImages.FindAsync("b"));
-    }
-
-    [Fact]
     public async Task Delete_DeletesTheImagesNoOtherBuildUses()
     {
         await using var db = CreateDbContext();

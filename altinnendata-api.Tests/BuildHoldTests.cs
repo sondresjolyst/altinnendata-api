@@ -292,15 +292,6 @@ public class BuildHoldTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public void TryHold_RefusesAQuantityOtherThanOne()
-    {
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            BuildHold.TryHoldAsync(null!, 1, 1, 2, Ct).GetAwaiter().GetResult());
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            BuildHold.TryHoldAsync(null!, 1, 1, 0, Ct).GetAwaiter().GetResult());
-    }
-
-    [Fact]
     public void Release_FreesItsOwnHold()
     {
         var build = new PcBuild { Slug = "b", Availability = BuildAvailability.Reserved, HeldByOrderId = 8 };

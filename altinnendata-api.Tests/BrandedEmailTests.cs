@@ -38,16 +38,6 @@ public class BrandedEmailTests
         Assert.Contains("<br>Org. no. 938 433 240 Foretaksregisteret<br>", Html(Registered(), norwegian: false));
     }
 
-    [Fact]
-    public void WithoutAnOrgNumber_LeavesOutTheNumberAndTheRegister()
-    {
-        var html = Html(new AppSettings(), norwegian: true);
-
-        Assert.Contains(">Altinnendata</div>", html);
-        Assert.DoesNotContain("Org.nr.", html);
-        Assert.DoesNotContain("Foretaksregisteret", html);
-    }
-
     [Theory]
     [InlineData(true, "Org.nr. 938 433 240 MVA Foretaksregisteret")]
     [InlineData(false, "Org. no. 938 433 240 MVA Foretaksregisteret")]

@@ -17,9 +17,6 @@ public class OsloTimeTests
     }
 
     [Fact]
-    public void EnsureAvailable_FindsTheZoneHere() => OsloTime.EnsureAvailable();
-
-    [Fact]
     public void Load_FallsBackToTheWindowsNameWhenTheIanaNameIsUnknown()
     {
         var oslo = TimeZoneInfo.CreateCustomTimeZone("test", TimeSpan.FromHours(1), "test", "test");

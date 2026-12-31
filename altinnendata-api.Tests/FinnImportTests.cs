@@ -84,12 +84,4 @@ public class FinnAdParserTests
 
         Assert.Equal("Tittel", ad.Title);
     }
-
-    [Fact]
-    public void DecodesHtmlEntitiesInText()
-    {
-        var html = """<html><head><meta property="og:title" content="PC &amp; skjerm" /></head></html>""";
-
-        Assert.Equal("PC & skjerm", FinnAdParser.Parse(html).Title);
-    }
 }

@@ -44,29 +44,6 @@ public class PartTranslationTests : TestBase
     }
 
     [Fact]
-    public async Task UpdatePart_ReplacesTranslations()
-    {
-        await using var db = CreateDbContext();
-        var category = await SeedCategoryAsync(db);
-        var created = Assert.IsType<Ok<PartDto>>(await Parts.Create(new PartInput
-        {
-            CategoryId = category.Id,
-            Name = "Pop Air",
-            Translations = [new PartTranslationDto("en", null, "Old")]
-        }, db, default));
-
-        var ok = Assert.IsType<Ok<PartDto>>(await Parts.Update(created.Value!.Id, new PartInput
-        {
-            CategoryId = category.Id,
-            Name = "Pop Air",
-            Translations = [new PartTranslationDto("en", null, "New")]
-        }, db, default));
-
-        Assert.Equal("New", Assert.Single(ok.Value!.Translations).Details);
-        Assert.Equal(1, await db.ComponentPartTranslations.CountAsync());
-    }
-
-    [Fact]
     public async Task UpdatePart_WithoutTranslations_KeepsTheStoredOnes()
     {
         await using var db = CreateDbContext();

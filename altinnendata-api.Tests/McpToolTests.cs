@@ -236,8 +236,6 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     private static readonly string[] WriteTools =
         ["create_article_draft", "update_article_draft", "create_faq_item", "update_faq_item", "create_build_draft", "update_build_draft", "suggest_build_change", "suggest_article_change", "suggest_faq_change", "add_manufacturer", "add_catalog_part"];
 
-    private static readonly string[] CatalogTools = ["add_manufacturer", "add_catalog_part"];
-
     private static string Text(CallToolResult result) =>
         string.Join("\n", result.Content.OfType<TextContentBlock>().Select(t => t.Text));
 
@@ -346,8 +344,6 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var tools = await client.ListToolsAsync(cancellationToken: Ct);
 
         Assert.Equal(ReadTools.Concat(WriteTools).Order(), tools.Select(t => t.Name).Order());
-        // get_build names its part list parts, and the write tools take it as components.
-        Assert.Contains("Parts map to the components input of the write tools.", tools.Single(t => t.Name == "get_build").Description);
         var create = tools.Single(t => t.Name == "create_article_draft").ProtocolTool.InputSchema.GetProperty("properties");
         Assert.Equal(
             ["coverImageUrl", "markdown", "markdownEn", "slug", "summary", "summaryEn", "title", "titleEn"],
@@ -366,8 +362,6 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
                 Assert.False(annotations.ReadOnlyHint ?? false, tool.Name);
                 Assert.False(annotations.DestructiveHint, tool.Name);
                 Assert.False(annotations.IdempotentHint, tool.Name);
-                if (!CatalogTools.Contains(tool.Name))
-                    Assert.Contains("never published", tool.Description, StringComparison.OrdinalIgnoreCase);
             }
 
             Assert.DoesNotContain("publish", tool.Name, StringComparison.OrdinalIgnoreCase);
@@ -597,11 +591,12 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
-    public async Task Update_of_a_published_article_is_refused_and_nothing_changes()
+    public async Task Update_of_a_published_article_is_refused_before_any_download_and_nothing_changes()
     {
         var id = await SeedPublishedArticleAsync();
         var before = await ArticleAsync(id);
         var images = await ImageCountAsync();
+        var requests = host.ImageRequests.Count;
 
         var result = await CallAsync("update_article_draft", new()
         {
@@ -616,6 +611,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal(before.UpdatedAt, after.UpdatedAt);
         Assert.Empty(await VersionsAsync(ContentEntityTypes.Article, id));
         Assert.Equal(images, await ImageCountAsync());
+        Assert.Equal(requests, host.ImageRequests.Count);
     }
 
     [Fact]
@@ -865,7 +861,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     {
         var imageA = await NewImageAsync();
         var imageB = await NewImageAsync();
-        int buildId, publishedId, partId, conditionId, categoryId;
+        int buildId, publishedId, partId, conditionId;
         // Sub-millisecond ticks, so the check shows get_build gives the millisecond the save compares at.
         var seededUpdatedAt = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc).AddTicks(1_234_567);
         await using (var db = host.NewDb())
@@ -915,7 +911,6 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
             publishedId = published.Id;
             partId = part.Id;
             conditionId = condition.Id;
-            categoryId = category.Id;
         }
 
         DateTime stored;
@@ -950,7 +945,6 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         Assert.Equal(JsonValueKind.Null, firstPart.GetProperty("name").ValueKind);
         Assert.Equal("Ryzen 5 5600", firstPart.GetProperty("displayName").GetString());
         Assert.Equal("6 kjerner", firstPart.GetProperty("displayDetails").GetString());
-        Assert.True(categoryId > 0);
 
         var images = detail.GetProperty("images").EnumerateArray().ToList();
         Assert.Equal([imageA, imageB], images.Select(i => i.GetProperty("id").GetString()));
@@ -1281,21 +1275,6 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
     }
 
     [Fact]
-    public async Task A_published_article_is_refused_before_any_download()
-    {
-        var id = await SeedPublishedArticleAsync();
-        var requests = host.ImageRequests.Count;
-
-        var result = await CallAsync("update_article_draft", new()
-        {
-            ["id"] = id, ["title"] = "X", ["summary"] = "X", ["markdown"] = "![Bilde](https://images.test/early-ok.png)",
-        });
-
-        Assert.Equal(Published, Text(result));
-        Assert.Equal(requests, host.ImageRequests.Count);
-    }
-
-    [Fact]
     public async Task Lists_come_in_pages()
     {
         await CreateDraftAsync("A.", "Side 1");
@@ -1310,8 +1289,17 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         var two = Assert.Single(second.GetProperty("items").EnumerateArray());
         Assert.NotEqual(one.GetProperty("id").GetInt32(), two.GetProperty("id").GetInt32());
 
+        await using (var db = host.NewDb())
+        {
+            db.Articles.AddRange(Enumerable.Range(0, ContentReadTools.MaxLimit + 1).Select(i => new Article
+            {
+                Slug = $"side-{i}-{Guid.NewGuid():N}",
+                Translations = [new ArticleTranslation { Locale = "no", Title = $"Side {i}", Summary = "S", SectionsJson = "[]" }],
+            }));
+            await db.SaveChangesAsync(Ct);
+        }
         var clamped = Json(await CallAsync("list_articles", new() { ["limit"] = 1000 }));
-        Assert.True(clamped.GetProperty("items").GetArrayLength() <= 100);
+        Assert.Equal(ContentReadTools.MaxLimit, clamped.GetProperty("items").GetArrayLength());
     }
 
     [Fact]

@@ -89,11 +89,11 @@ public class BuildSlicesTests : TestBase
         await SeedBuildAsync(db, "published-build");
         await SeedBuildAsync(db, "draft-build", published: false);
 
+        // An anonymous caller asking for every build still gets only the published ones.
         var http = MakeControllerContext().HttpContext;
-        var ok = Assert.IsType<Ok<IEnumerable<BuildSummaryDto>>>(await BuildQueries.GetAll(http, db, default));
+        var ok = Assert.IsType<Ok<IEnumerable<BuildSummaryDto>>>(await BuildQueries.GetAll(http, db, default, all: true));
 
-        Assert.Single(ok.Value!);
-        Assert.Equal("published-build", ok.Value!.Single().Slug);
+        Assert.Equal("published-build", Assert.Single(ok.Value!).Slug);
     }
 
     [Fact]
@@ -326,13 +326,16 @@ public class BuildSlicesTests : TestBase
         Assert.Equal(5, reloaded.HeldByOrderId);
     }
 
-    [Fact]
-    public async Task Create_UnknownClass_IsRejected()
+    [Theory]
+    [InlineData("class")]
+    [InlineData("condition")]
+    public async Task Create_UnknownReference_IsRejected(string reference)
     {
         await using var db = CreateDbContext();
 
         var dto = Draft();
-        dto.BuildClassId = 404;
+        if (reference == "class") dto.BuildClassId = 404;
+        else dto.Components[0].ComponentConditionId = 404;
 
         var result = await BuildCommands.Create(dto, CreateBuildService(db), AdminUser, default);
 
@@ -340,14 +343,17 @@ public class BuildSlicesTests : TestBase
         Assert.Empty(await db.PcBuilds.ToListAsync());
     }
 
-    [Fact]
-    public async Task Update_UnknownClass_IsRejected()
+    [Theory]
+    [InlineData("class")]
+    [InlineData("condition")]
+    public async Task Update_UnknownReference_IsRejected(string reference)
     {
         await using var db = CreateDbContext();
         var build = await SeedBuildAsync(db);
 
         var dto = UpdateDto("Available");
-        dto.BuildClassId = 404;
+        if (reference == "class") dto.BuildClassId = 404;
+        else dto.Components = [new BuildComponentInput { Name = "RTX 3070", ComponentConditionId = 404 }];
 
         var result = await BuildCommands.Update(build.Id, dto, CreateBuildService(db), AdminUser, default);
 
@@ -397,34 +403,6 @@ public class BuildSlicesTests : TestBase
         var en = Assert.IsType<Ok<BuildDetailDto>>(await BuildQueries.GetBySlug("gaming-pc", http, db, default, "en"));
 
         Assert.Equal("Used", en.Value!.Components.Single().Condition!.Name);
-    }
-
-    [Fact]
-    public async Task Create_UnknownCondition_IsRejected()
-    {
-        await using var db = CreateDbContext();
-
-        var dto = Dto();
-        dto.Components[0].ComponentConditionId = 404;
-
-        var result = await BuildCommands.Create(dto, CreateBuildService(db), AdminUser, default);
-
-        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsType<ProblemHttpResult>(result).StatusCode);
-        Assert.Empty(await db.PcBuilds.ToListAsync());
-    }
-
-    [Fact]
-    public async Task Update_UnknownCondition_IsRejected()
-    {
-        await using var db = CreateDbContext();
-        var build = await SeedBuildAsync(db);
-
-        var dto = UpdateDto("Available");
-        dto.Components = [new BuildComponentInput { Name = "RTX 3070", ComponentConditionId = 404 }];
-
-        var result = await BuildCommands.Update(build.Id, dto, CreateBuildService(db), AdminUser, default);
-
-        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsType<ProblemHttpResult>(result).StatusCode);
     }
 
     [Fact]

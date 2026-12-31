@@ -120,13 +120,8 @@ public class BuildToolInputTests
 
         var replaced = new BuildToolInput { Images = [new BuildImageRef("z", null)] }.MergeOnto(Current(), ["z", "y"]);
         Assert.Equal(["z", "y"], replaced.ImageIds);
-    }
 
-    [Fact]
-    public void Given_empty_images_clear_them()
-    {
-        var dto = new BuildToolInput { Images = [] }.MergeOnto(Current(), []);
-        Assert.Empty(dto.ImageIds);
+        Assert.Empty(new BuildToolInput { Images = [] }.MergeOnto(Current(), []).ImageIds);
     }
 
     [Fact]
@@ -162,16 +157,30 @@ public class BuildToolInputTests
         Assert.True(new BuildToolInputValidator().Validate(new BuildToolInput()).IsValid);
     }
 
-    [Fact]
-    public void Clear_sets_named_fields_to_null_and_keeps_the_rest()
+    [Theory]
+    [InlineData("category")]
+    [InlineData("buildClassId")]
+    [InlineData("priceNok")]
+    [InlineData("builtOn")]
+    [InlineData("soldOn")]
+    [InlineData("finnUrl")]
+    public void Clear_sets_the_named_field_to_null_and_keeps_the_rest(string field)
     {
-        var dto = new BuildToolInput { Clear = ["finnUrl", "priceNok"] }.MergeOnto(Current(), []);
+        var dto = new BuildToolInput { Clear = [field] }.MergeOnto(Current(), []);
 
-        Assert.Null(dto.FinnUrl);
-        Assert.Null(dto.PriceNok);
-        Assert.Equal("gaming", dto.Category);
-        Assert.Equal(3, dto.BuildClassId);
-        Assert.Equal(new DateOnly(2026, 5, 6), dto.SoldOn);
+        var values = new Dictionary<string, object?>
+        {
+            ["category"] = dto.Category, ["buildClassId"] = dto.BuildClassId, ["priceNok"] = dto.PriceNok,
+            ["builtOn"] = dto.BuiltOn, ["soldOn"] = dto.SoldOn, ["finnUrl"] = dto.FinnUrl,
+        };
+        var kept = new Dictionary<string, object?>
+        {
+            ["category"] = "gaming", ["buildClassId"] = 3, ["priceNok"] = 12000,
+            ["builtOn"] = new DateOnly(2026, 3, 4), ["soldOn"] = new DateOnly(2026, 5, 6), ["finnUrl"] = "https://www.finn.no/1",
+        };
+        Assert.Equal(BuildToolInput.ClearableFields.Order(), values.Keys.Order());
+        foreach (var (name, value) in values)
+            Assert.Equal(name == field ? null : kept[name], value);
         Assert.Single(dto.Components);
     }
 
