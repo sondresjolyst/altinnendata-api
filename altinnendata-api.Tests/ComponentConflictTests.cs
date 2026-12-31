@@ -15,6 +15,8 @@ public class ComponentConflictTests(PostgresDatabase postgres)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    private const string PreviousMigration = "20261228104453_AddCompanyCountry";
+
     private static CategoryInput Category(string key, List<CategoryTranslationInput>? translations = null) => new()
     {
         Key = key,
@@ -221,33 +223,51 @@ public class ComponentConflictTests(PostgresDatabase postgres)
         Assert.Equal(StatusCodes.Status409Conflict, Status(await Manufacturers.Rename(id, new ManufacturerInput("noctua"), db, Ct)));
     }
 
-    [Fact]
-    public async Task Manufacturer_rename_racing_another_create_of_the_same_name_returns_409()
+    [Theory]
+    [InlineData("Noctua")]
+    [InlineData("noctua")]
+    public async Task Manufacturer_rename_racing_another_create_of_the_same_name_in_any_case_returns_409(string otherName)
     {
         await using var db = await postgres.NewContextAsync();
         var id = await NewManufacturerAsync(db, "Arctic");
         await using var renaming = With(db, new AfterQueryContaining("lower(", async () =>
         {
             await using var other = postgres.NewContextOn(db);
-            await NewManufacturerAsync(other, "Noctua");
+            await NewManufacturerAsync(other, otherName);
         }));
 
         Assert.Equal(StatusCodes.Status409Conflict, Status(await Manufacturers.Rename(id, new ManufacturerInput("Noctua"), renaming, Ct)));
     }
 
-    [Fact]
-    public async Task Manufacturer_create_racing_another_create_of_the_same_name_answers_with_the_other()
+    [Theory]
+    [InlineData("Noctua")]
+    [InlineData("noctua")]
+    public async Task Manufacturer_create_racing_another_create_of_the_same_name_in_any_case_answers_with_the_other(string otherName)
     {
         await using var db = await postgres.NewContextAsync();
         var otherId = 0;
         await using var creating = With(db, new AfterFirstQuery(async () =>
         {
             await using var other = postgres.NewContextOn(db);
-            otherId = await NewManufacturerAsync(other, "Noctua");
+            otherId = await NewManufacturerAsync(other, otherName);
         }));
 
         var (manufacturer, existing) = await Manufacturers.CreateCoreAsync("Noctua", creating, Ct);
 
-        Assert.Equal((otherId, "Noctua", true), (manufacturer.Id, manufacturer.Name, existing));
+        Assert.Equal((otherId, otherName, true), (manufacturer.Id, manufacturer.Name, existing));
+        Assert.Equal(1, await db.ComponentManufacturers.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Migration_names_the_manufacturers_that_differ_only_by_case()
+    {
+        await using var db = await postgres.NewContextAsync(PreviousMigration);
+        await db.Database.ExecuteSqlRawAsync(
+            """INSERT INTO "ComponentManufacturers" ("Name", "CreatedAt") VALUES ('Noctua', now()), ('noctua', now()), ('Arctic', now())""", Ct);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => db.Database.MigrateAsync(Ct));
+
+        Assert.Contains("Noctua, noctua", ex.Message);
+        Assert.DoesNotContain("Arctic", ex.Message);
     }
 }

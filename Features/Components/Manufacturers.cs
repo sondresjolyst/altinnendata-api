@@ -43,7 +43,7 @@ namespace altinnendata_api.Features.Components
             catch (DbUpdateException ex) when (IsNameConflict(ex))
             {
                 db.ChangeTracker.Clear();
-                var other = await db.ComponentManufacturers.FirstOrDefaultAsync(m => m.Name == name, ct);
+                var other = await db.ComponentManufacturers.FirstOrDefaultAsync(m => m.Name.ToLower() == name.ToLower(), ct);
                 if (other == null) throw;
                 return (other, true);
             }
@@ -70,9 +70,9 @@ namespace altinnendata_api.Features.Components
             return TypedResults.Ok(new ManufacturerDto(manufacturer.Id, manufacturer.Name));
         }
 
-        private const string NameIndex = "IX_ComponentManufacturers_Name";
+        private const string NameIndex = "IX_ComponentManufacturers_LowerName";
 
-        /// <summary>Another request saved a manufacturer with the same name between the check and the save.</summary>
+        /// <summary>Another request saved a manufacturer with the same name in any case between the check and the save.</summary>
         private static bool IsNameConflict(DbUpdateException ex) =>
             PostgresError.IsUniqueViolation(ex, NameIndex);
 
