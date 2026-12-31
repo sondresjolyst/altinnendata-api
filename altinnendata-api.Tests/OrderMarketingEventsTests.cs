@@ -1057,7 +1057,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public void TheService_IsRegistered_WithClientsThatLogNothing()
+    public void TheService_IsRegistered_WithTheDefaultPlatformAddresses()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
         var services = new ServiceCollection();

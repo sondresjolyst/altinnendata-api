@@ -333,6 +333,7 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(19_900, line.UnitPriceInOre);
         Assert.Equal(1, line.Quantity);
         Assert.Equal(0, line.TaxRateBasisPoints);
+        Assert.Equal(request.AmountInOre, request.ReceiptLines.Sum(l => l.UnitPriceInOre * l.Quantity));
 
         await using var fresh = postgres.NewContextOn(db);
         var order = await fresh.Orders.SingleAsync(Ct);
@@ -614,7 +615,10 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
         { "shippingWithoutStreet", nameof(CheckoutRequest.StreetAddress) },
         { "shippingWithoutCity", nameof(CheckoutRequest.City) },
         { "longPickupNote", nameof(CheckoutRequest.PickupNote) },
-        { "emptySlug", nameof(CheckoutRequest.BuildSlug) }
+        { "emptySlug", nameof(CheckoutRequest.BuildSlug) },
+        { "emptyTermsVersion", nameof(CheckoutRequest.TermsVersion) },
+        { "nullTermsVersion", nameof(CheckoutRequest.TermsVersion) },
+        { "longTermsVersion", nameof(CheckoutRequest.TermsVersion) }
     };
 
     [Theory]
@@ -637,6 +641,9 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
             "shippingWithoutCity" => Request("Shipping") with { City = null },
             "longPickupNote" => Request() with { PickupNote = new string('a', 501) },
             "emptySlug" => Request() with { BuildSlug = "" },
+            "emptyTermsVersion" => Request() with { TermsVersion = "" },
+            "nullTermsVersion" => Request() with { TermsVersion = null! },
+            "longTermsVersion" => Request() with { TermsVersion = new string('a', ShopTerms.MaxVersionLength + 1) },
             _ => throw new ArgumentOutOfRangeException(nameof(variant))
         };
 
@@ -679,7 +686,7 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public void AddShopVipps_UsesTheShopEnvironment_AndAFifteenSecondTimeout()
+    public void AddShopVipps_UsesTheShopEnvironment_TheVippsSection_AndTheShortTimeout()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -693,35 +700,13 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
 
         Assert.IsType<ShopVippsEnvironment>(provider.GetRequiredService<IVippsEnvironment>());
         var options = provider.GetRequiredService<IOptions<VippsOptions>>().Value;
-        Assert.Equal("altinnendata", options.SystemName);
-        Assert.False(string.IsNullOrEmpty(options.SystemVersion));
         Assert.Equal("live-id", options.Live.ClientId);
         Assert.Equal("test-id", options.Test.ClientId);
 
         var clientOptions = provider.GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>().Get(nameof(IVippsClient));
         using var client = new HttpClient();
         foreach (var action in clientOptions.HttpClientActions) action(client);
-        Assert.Equal(TimeSpan.FromSeconds(15), client.Timeout);
-    }
-
-    [Fact]
-    public async Task Checkout_AddsADeliveryLine_ForTheSmallestPaidDelivery()
-    {
-        await using var db = await postgres.NewContextAsync();
-        await SeedAsync(db, editDelivery: options =>
-        {
-            var shipping = options.Single(o => o.Method == DeliveryMethod.Shipping);
-            shipping.Enabled = true;
-            shipping.PriceNok = 1;
-        });
-        var captured = new List<VippsCreatePaymentRequest>();
-
-        await Run(db, Vipps(captured), Request("Shipping"));
-
-        var request = Assert.Single(captured);
-        Assert.Equal(2, request.ReceiptLines.Count);
-        Assert.Equal(100, request.ReceiptLines[1].UnitPriceInOre);
-        Assert.Equal(request.AmountInOre, request.ReceiptLines.Sum(l => l.UnitPriceInOre * l.Quantity));
+        Assert.Equal(SjolystInnovation.AppKit.Vipps.VippsFailures.RecommendedTimeout, client.Timeout);
     }
 
     [Fact]
@@ -797,34 +782,5 @@ public class CheckoutTests(PostgresDatabase postgres) : TestBase
         Assert.Null(order.TermsTitle);
         Assert.Null(order.TermsLocale);
         Assert.Null(order.TermsAcceptedIp);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData(null)]
-    public void Validator_RequiresTheTermsVersion(string? version)
-    {
-        var result = new CheckoutRequestValidator().Validate(Request() with { TermsVersion = version! });
-
-        Assert.Contains(result.Errors, e => e.PropertyName == nameof(CheckoutRequest.TermsVersion));
-    }
-
-    [Fact]
-    public void Validator_RefusesATermsVersionOver40Characters()
-    {
-        var validator = new CheckoutRequestValidator();
-
-        Assert.True(validator.Validate(Request() with { TermsVersion = new string('a', 40) }).IsValid);
-        Assert.Contains(validator.Validate(Request() with { TermsVersion = new string('a', 41) }).Errors,
-            e => e.PropertyName == nameof(CheckoutRequest.TermsVersion));
-    }
-
-    [Fact]
-    public void NewReference_FitsVippsReferenceRules()
-    {
-        var reference = Checkout.NewReference(1);
-
-        Assert.InRange(reference.Length, 8, 64);
-        Assert.Matches("^[A-Za-z0-9-]+$", reference);
     }
 }

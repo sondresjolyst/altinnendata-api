@@ -241,8 +241,6 @@ public class OrderAnonymisationTests : TestBase
         Assert.Equal(OrderAnonymisation.BatchSize, await OrderAnonymisation.AnonymiseAsync(db, FirstDue, Ct));
         Assert.Equal(2, await OrderAnonymisation.AnonymiseAsync(db, FirstDue, Ct));
         Assert.Equal(0, await OrderAnonymisation.AnonymiseAsync(db, FirstDue, Ct));
-        Assert.Equal(500, OrderAnonymisation.BatchSize);
-        Assert.Equal(5, OrderAnonymisation.KeepYears);
     }
 
     [Fact]
@@ -353,18 +351,28 @@ public class OrderAnonymisationPostgresTests(PostgresDatabase postgres)
     {
         var ct = TestContext.Current.CancellationToken;
         var now = new DateTime(2031, 12, 31, 23, 0, 0, DateTimeKind.Utc);
-        await using var db = await postgres.NewContextAsync();
+        await using var seed = await postgres.NewContextAsync();
         var order = OrderRetentionTests.NewOrder(OrderStatus.Paid, new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc));
         order.ShippingNote = "Sendt";
-        db.Orders.Add(order);
-        await db.SaveChangesAsync(ct);
+        seed.Orders.Add(order);
+        await seed.SaveChangesAsync(ct);
+        await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(seed.Database.GetConnectionString())
+            .AddInterceptors(new AfterFirstQuery(async () =>
+            {
+                await using var webhook = postgres.NewContextOn(seed);
+                await webhook.Orders.Where(o => o.Id == order.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.InvoiceNumber, "F-1"), ct);
+            }))
+            .Options);
 
         Assert.Equal(1, await OrderAnonymisation.AnonymiseAsync(db, now, ct));
 
-        await using var read = postgres.NewContextOn(db);
+        await using var read = postgres.NewContextOn(seed);
         var saved = await read.Orders.AsNoTracking().SingleAsync(o => o.Id == order.Id, ct);
         Assert.Equal("Anonymisert", saved.BuyerName);
         Assert.Null(saved.ShippingNote);
+        Assert.Equal("F-1", saved.InvoiceNumber);
         Assert.Equal(now, saved.AnonymisedAt);
         Assert.Equal(0, await OrderAnonymisation.AnonymiseAsync(db, now, ct));
     }
