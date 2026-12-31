@@ -147,7 +147,9 @@ public class ArticleMarkdownTests
     public void A_reference_definition_at_the_end_of_a_run_stays_intact()
     {
         var split = ArticleMarkdown.Split("Intro\n\n[ref]: http://x\n\n## H\n\nx");
+        Assert.Equal(2, split.Blocks.Count);
         Assert.Equal("Intro\n\n[ref]: http://x", Text(split.Blocks[0]).Body);
+        Assert.Equal("H", Text(split.Blocks[1]).Heading);
         Assert.Equal("x", Text(split.Blocks[1]).Body);
     }
 
@@ -159,7 +161,6 @@ public class ArticleMarkdownTests
     }
 
     [Theory]
-    [InlineData("Intro\n\n[ref]: http://x\n\n## H\n\nx")]
     [InlineData("a  \nhard break\n\n## H\n\nb\\\nbackslash break\n\n![i](u.png)\n\n[r]: http://y\n")]
     [InlineData("## A\r\n\r\n[r]: http://y\r\n\r\n![i](u.png)\r\n\r\n## B\r\n\r\ntext [r]\r\n")]
     [InlineData("## T\n\ntext\n\n- l1\n- l2\n\n![x](a.png)\n![y](b.png)\n")]

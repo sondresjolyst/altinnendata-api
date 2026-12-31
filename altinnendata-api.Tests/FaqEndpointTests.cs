@@ -62,19 +62,12 @@ public class FaqEndpointTests(BadRequestsTests.ApiFactory factory) : IClassFixtu
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
-    [Fact]
-    public async Task UnknownLocale_Answers400_WithALocaleError()
+    [Theory]
+    [InlineData("de")]
+    [InlineData("")]
+    public async Task UnknownOrEmptyLocale_Answers400_WithALocaleError(string locale)
     {
-        var response = await factory.CreateClient().GetAsync("/api/faq?locale=de", Ct);
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("locale", KeysOf((await JsonOf(response)).GetProperty("errors")));
-    }
-
-    [Fact]
-    public async Task EmptyLocale_Answers400_WithALocaleError()
-    {
-        var response = await factory.CreateClient().GetAsync("/api/faq?locale=", Ct);
+        var response = await factory.CreateClient().GetAsync($"/api/faq?locale={locale}", Ct);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("locale", KeysOf((await JsonOf(response)).GetProperty("errors")));

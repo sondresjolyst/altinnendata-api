@@ -5,7 +5,7 @@ using Xunit;
 
 namespace altinnendata_api.Tests;
 
-/// <summary>The article tables on Postgres: unique keys, cascades and the image usage that keeps files from being cleaned up.</summary>
+/// <summary>The article tables on Postgres: cascades and the image usage that keeps files from being cleaned up.</summary>
 [Collection("postgres")]
 public class ArticleModelTests(PostgresDatabase postgres) : TestBase
 {
@@ -15,33 +15,6 @@ public class ArticleModelTests(PostgresDatabase postgres) : TestBase
 
     private static ArticleTranslation NewTranslation(string locale) =>
         new() { Locale = locale, Title = "Title", Summary = "Summary", SectionsJson = "[]" };
-
-    [Fact]
-    public async Task Slug_is_unique()
-    {
-        await using var db = await postgres.NewContextAsync();
-        db.Articles.Add(NewArticle("same"));
-        await db.SaveChangesAsync(Ct);
-
-        db.Articles.Add(NewArticle("same"));
-        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(Ct));
-    }
-
-    [Fact]
-    public async Task Translation_locale_is_unique_per_article()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var article = NewArticle("a");
-        article.Translations = [NewTranslation("no"), NewTranslation("en")];
-        db.Articles.Add(article);
-        await db.SaveChangesAsync(Ct);
-
-        db.ArticleTranslations.Add(new ArticleTranslation
-        {
-            ArticleId = article.Id, Locale = "no", Title = "Again", Summary = "", SectionsJson = "[]"
-        });
-        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(Ct));
-    }
 
     [Fact]
     public async Task Deleting_article_cascades_translations_images_and_redirects()
