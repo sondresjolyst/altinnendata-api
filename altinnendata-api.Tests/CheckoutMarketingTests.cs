@@ -30,12 +30,13 @@ public class CheckoutMarketingTests(PostgresDatabase postgres) : TestBase
     private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Test/1.0";
     private const string PageUrl = "https://www.altinnendata.no/no/shop/checkout/gaming-pc?utm_source=tiktok&ttclid=abc#top";
     private const string StoredPageUrl = "https://www.altinnendata.no/no/shop/checkout/gaming-pc";
+    private const string GaClientId = "1197596843.1673515099";
     private static readonly Guid ConsentId = Guid.Parse("3f2a6c1e-0b7d-4e8a-9c55-1d2e3f4a5b6c");
 
     private static CheckoutMarketing Marketing(string? consentId = null, string? fbp = "fb.1.1558571054389.1098115397",
         string? fbc = "fb.1.1554763741205.AbCdEfGhIjKlMnOpQrStUvWxYz1234567890", string? ttp = "2QhJk9xYz-ttp-cookie",
-        string? ttclid = "E.C.P.ttclid-value", string? pageUrl = PageUrl) =>
-        new(consentId ?? ConsentId.ToString(), fbp, fbc, ttp, ttclid, pageUrl);
+        string? ttclid = "E.C.P.ttclid-value", string? pageUrl = PageUrl, string? gaClientId = GaClientId) =>
+        new(consentId ?? ConsentId.ToString(), fbp, fbc, ttp, ttclid, pageUrl, gaClientId);
 
     private static CheckoutRequest Request(CheckoutMarketing? marketing, string method = "Shipping") =>
         new("gaming-pc", method, "Ola Nordmann", "ola@example.com", "912 34 567",
@@ -109,6 +110,7 @@ public class CheckoutMarketingTests(PostgresDatabase postgres) : TestBase
         Assert.Null(order.Fbc);
         Assert.Null(order.Ttp);
         Assert.Null(order.Ttclid);
+        Assert.Null(order.GaClientId);
         Assert.Null(order.ClientIp);
         Assert.Null(order.ClientUserAgent);
         Assert.Null(order.EventSourceUrl);
@@ -133,6 +135,7 @@ public class CheckoutMarketingTests(PostgresDatabase postgres) : TestBase
         Assert.Equal("2QhJk9xYz-ttp-cookie", order.Ttp);
         Assert.Equal(1000, order.Ttclid!.Length);
         Assert.Equal(ttclid, order.Ttclid);
+        Assert.Equal(GaClientId, order.GaClientId);
         Assert.Equal("203.0.113.7", order.ClientIp);
         Assert.Equal(UserAgent, order.ClientUserAgent);
         Assert.Equal(StoredPageUrl, order.EventSourceUrl);
@@ -152,6 +155,7 @@ public class CheckoutMarketingTests(PostgresDatabase postgres) : TestBase
 
         Assert.Equal(ConsentId.ToString(), order.MarketingConsentId);
         Assert.Null(order.Fbp);
+        Assert.Null(order.GaClientId);
         Assert.Null(order.EventSourceUrl);
         Assert.Null(order.ClientIp);
         Assert.Equal(new string('u', 512), order.ClientUserAgent);
@@ -177,6 +181,9 @@ public class CheckoutMarketingTests(PostgresDatabase postgres) : TestBase
         { "ttclid too long", Marketing(ttclid: new string('t', 1001)) },
         { "fbp with a space", Marketing(fbp: "fb.1 2") },
         { "ttp with a control character", Marketing(ttp: "a\nb") },
+        { "the whole _ga cookie as the client id", Marketing(gaClientId: "GA1.1.1197596843.1673515099") },
+        { "a client id of one number", Marketing(gaClientId: "1197596843") },
+        { "a client id too long", Marketing(gaClientId: new string('1', 40) + "." + new string('2', 40)) },
     };
 
     [Theory]
@@ -227,12 +234,12 @@ public class CheckoutMarketingTests(PostgresDatabase postgres) : TestBase
         const string json = """
             {"buildSlug":"gaming-pc","deliveryMethod":"Pickup","name":"Ola","email":"ola@example.com","phone":"91234567",
              "acceptTerms":true,"locale":"no","termsVersion":"none",
-             "marketing":{"consentId":"3f2a6c1e-0b7d-4e8a-9c55-1d2e3f4a5b6c","fbp":"fb.1.2.3","fbc":"fb.1.2.abc","ttp":"t","ttclid":"c","pageUrl":"https://www.altinnendata.no/no"}}
+             "marketing":{"consentId":"3f2a6c1e-0b7d-4e8a-9c55-1d2e3f4a5b6c","fbp":"fb.1.2.3","fbc":"fb.1.2.abc","ttp":"t","ttclid":"c","pageUrl":"https://www.altinnendata.no/no","gaClientId":"1.2"}}
             """;
 
         var request = System.Text.Json.JsonSerializer.Deserialize<CheckoutRequest>(json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
 
-        Assert.Equal(new CheckoutMarketing("3f2a6c1e-0b7d-4e8a-9c55-1d2e3f4a5b6c", "fb.1.2.3", "fb.1.2.abc", "t", "c", "https://www.altinnendata.no/no"), request.Marketing);
+        Assert.Equal(new CheckoutMarketing("3f2a6c1e-0b7d-4e8a-9c55-1d2e3f4a5b6c", "fb.1.2.3", "fb.1.2.abc", "t", "c", "https://www.altinnendata.no/no", "1.2"), request.Marketing);
         const string without = """{"buildSlug":"gaming-pc","deliveryMethod":"Pickup","name":"Ola","email":"ola@example.com","phone":"91234567","acceptTerms":true,"locale":"no","termsVersion":"none"}""";
         Assert.Null(System.Text.Json.JsonSerializer.Deserialize<CheckoutRequest>(without, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!.Marketing);
     }

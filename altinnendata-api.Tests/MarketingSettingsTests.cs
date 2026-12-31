@@ -314,9 +314,9 @@ public class MarketingSettingsTests : TestBase
 
         var ok = Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.Update(Dto("1234567890", TikTokId, $" {GaId} "), db, Ct));
 
-        Assert.Equal(new MarketingSettingsDto("1234567890", TikTokId, GaId, false, false), ok.Value);
+        Assert.Equal(new MarketingSettingsDto("1234567890", TikTokId, GaId, false, false, false), ok.Value);
         Assert.Equal(GaId, (await db.ShopSettings.AsNoTracking().SingleAsync(Ct)).GoogleAnalyticsId);
-        Assert.Equal(new MarketingSettingsDto("1234567890", TikTokId, GaId, false, false),
+        Assert.Equal(new MarketingSettingsDto("1234567890", TikTokId, GaId, false, false, false),
             Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.GetAdmin(db, Ct)).Value);
         Assert.Equal(new MarketingConfigDto("1234567890", TikTokId, GaId),
             Assert.IsType<Ok<MarketingConfigDto>>(await MarketingSettingsEndpoints.GetPublic(db, Ct)).Value);
@@ -339,7 +339,7 @@ public class MarketingSettingsTests : TestBase
         var ok = Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.Update(Dto(
             field == "meta" ? empty : "1234567890", field == "tikTok" ? empty : TikTokId, field == "ga" ? empty : GaId), db, Ct));
 
-        Assert.Equal(new MarketingSettingsDto(expected.MetaPixelId, expected.TikTokPixelId, expected.GoogleAnalyticsId, false, false), ok.Value);
+        Assert.Equal(new MarketingSettingsDto(expected.MetaPixelId, expected.TikTokPixelId, expected.GoogleAnalyticsId, false, false, false), ok.Value);
         var stored = await db.ShopSettings.AsNoTracking().SingleAsync(Ct);
         Assert.Equal(expected, new MarketingConfigDto(stored.MetaPixelId, stored.TikTokPixelId, stored.GoogleAnalyticsId));
         Assert.Equal(expected, Assert.IsType<Ok<MarketingConfigDto>>(await MarketingSettingsEndpoints.GetPublic(db, Ct)).Value);
@@ -347,6 +347,7 @@ public class MarketingSettingsTests : TestBase
 
     private const string MetaToken = "EAAGm0PX4ZCpsBAMetaTokenForTests0123456789";
     private const string TikTokToken = "tt-events-token-for-tests-0123456789abcdef";
+    private const string GaSecret = "Pv0sAFxDQ_-ECIZMZY5zkw";
 
     [Theory]
     [InlineData("abcdefghij0123456789")]
@@ -354,7 +355,8 @@ public class MarketingSettingsTests : TestBase
     [InlineData(MetaToken)]
     public void Validator_AcceptsATokenOf20To512PrintableCharacters(string token)
     {
-        Assert.True(new UpdateMarketingSettingsValidator().Validate(new UpdateMarketingSettingsDto { MetaCapiToken = token, TikTokEventsToken = token }).IsValid);
+        Assert.True(new UpdateMarketingSettingsValidator().Validate(new UpdateMarketingSettingsDto { MetaCapiToken = token, TikTokEventsToken = token, GoogleAnalyticsApiSecret = token }).IsValid);
+        Assert.True(new UpdateMarketingSettingsValidator().Validate(new UpdateMarketingSettingsDto { GoogleAnalyticsApiSecret = GaSecret }).IsValid);
         Assert.True(new UpdateMarketingSettingsValidator().Validate(new UpdateMarketingSettingsDto { MetaCapiToken = new string('a', 512) }).IsValid);
     }
 
@@ -367,9 +369,9 @@ public class MarketingSettingsTests : TestBase
     [InlineData("abcdefghij\00123456789")]
     public void Validator_RefusesAnInvalidToken_UnderItsField_WithoutEchoingIt(string token)
     {
-        var result = new UpdateMarketingSettingsValidator().Validate(new UpdateMarketingSettingsDto { MetaCapiToken = token, TikTokEventsToken = token });
+        var result = new UpdateMarketingSettingsValidator().Validate(new UpdateMarketingSettingsDto { MetaCapiToken = token, TikTokEventsToken = token, GoogleAnalyticsApiSecret = token });
 
-        Assert.Equal(["metaCapiToken", "tikTokEventsToken"], result.ToDictionary().Keys.Order());
+        Assert.Equal(["googleAnalyticsApiSecret", "metaCapiToken", "tikTokEventsToken"], result.ToDictionary().Keys.Order());
         if (token.Trim().Length > 0) Assert.All(result.Errors, e => Assert.DoesNotContain(token.Trim(), e.ErrorMessage));
         Assert.False(new UpdateMarketingSettingsValidator().Validate(new UpdateMarketingSettingsDto { TikTokEventsToken = new string('a', 513) }).IsValid);
     }
@@ -380,25 +382,28 @@ public class MarketingSettingsTests : TestBase
         await using var db = await SeededDb();
 
         var set = Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.Update(
-            new UpdateMarketingSettingsDto { MetaPixelId = "1234567890", MetaCapiToken = $" {MetaToken} ", TikTokEventsToken = TikTokToken }, db, Ct));
-        Assert.Equal(new MarketingSettingsDto("1234567890", null, null, true, true), set.Value);
+            new UpdateMarketingSettingsDto { MetaPixelId = "1234567890", MetaCapiToken = $" {MetaToken} ", TikTokEventsToken = TikTokToken, GoogleAnalyticsApiSecret = $" {GaSecret} " }, db, Ct));
+        Assert.Equal(new MarketingSettingsDto("1234567890", null, null, true, true, true), set.Value);
         var stored = await db.ShopSettings.AsNoTracking().SingleAsync(Ct);
         Assert.Equal(MetaToken, stored.MetaCapiToken);
         Assert.Equal(TikTokToken, stored.TikTokEventsToken);
+        Assert.Equal(GaSecret, stored.GoogleAnalyticsApiSecret);
 
         // The IDs keep their full-replace meaning, the tokens stay.
         var kept = Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.Update(new UpdateMarketingSettingsDto(), db, Ct));
-        Assert.Equal(new MarketingSettingsDto(null, null, null, true, true), kept.Value);
+        Assert.Equal(new MarketingSettingsDto(null, null, null, true, true, true), kept.Value);
         stored = await db.ShopSettings.AsNoTracking().SingleAsync(Ct);
         Assert.Equal(MetaToken, stored.MetaCapiToken);
         Assert.Equal(TikTokToken, stored.TikTokEventsToken);
+        Assert.Equal(GaSecret, stored.GoogleAnalyticsApiSecret);
 
-        var cleared = Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.Update(new UpdateMarketingSettingsDto { MetaCapiToken = "" }, db, Ct));
-        Assert.Equal(new MarketingSettingsDto(null, null, null, false, true), cleared.Value);
+        var cleared = Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.Update(new UpdateMarketingSettingsDto { MetaCapiToken = "", GoogleAnalyticsApiSecret = "" }, db, Ct));
+        Assert.Equal(new MarketingSettingsDto(null, null, null, false, true, false), cleared.Value);
         stored = await db.ShopSettings.AsNoTracking().SingleAsync(Ct);
         Assert.Null(stored.MetaCapiToken);
+        Assert.Null(stored.GoogleAnalyticsApiSecret);
         Assert.Equal(TikTokToken, stored.TikTokEventsToken);
-        Assert.Equal(new MarketingSettingsDto(null, null, null, false, true),
+        Assert.Equal(new MarketingSettingsDto(null, null, null, false, true, false),
             Assert.IsType<Ok<MarketingSettingsDto>>(await MarketingSettingsEndpoints.GetAdmin(db, Ct)).Value);
     }
 
@@ -408,14 +413,16 @@ public class MarketingSettingsTests : TestBase
         var (app, client) = await StartAsync();
         await using var _ = app;
 
-        var saved = await client.SendAsync(Put(RoleNames.Admin, new { metaPixelId = "1234567890", metaCapiToken = MetaToken, tikTokEventsToken = TikTokToken }), Ct);
+        var saved = await client.SendAsync(Put(RoleNames.Admin, new { metaPixelId = "1234567890", metaCapiToken = MetaToken, tikTokEventsToken = TikTokToken, googleAnalyticsApiSecret = GaSecret }), Ct);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
-        const string adminBoth = "{\"metaPixelId\":\"1234567890\",\"tikTokPixelId\":null,\"googleAnalyticsId\":null,\"metaCapiTokenSet\":true,\"tikTokEventsTokenSet\":true}";
+        const string adminBoth = "{\"metaPixelId\":\"1234567890\",\"tikTokPixelId\":null,\"googleAnalyticsId\":null,\"metaCapiTokenSet\":true,\"tikTokEventsTokenSet\":true,\"googleAnalyticsApiSecretSet\":true}";
         Assert.Equal(adminBoth, await saved.Content.ReadAsStringAsync(Ct));
 
         var get = new HttpRequestMessage(HttpMethod.Get, "/api/admin/marketing/settings");
         get.Headers.Add("X-Role", RoleNames.Admin);
-        Assert.Equal(adminBoth, await (await client.SendAsync(get, Ct)).Content.ReadAsStringAsync(Ct));
+        var read = await (await client.SendAsync(get, Ct)).Content.ReadAsStringAsync(Ct);
+        Assert.Equal(adminBoth, read);
+        Assert.DoesNotContain(GaSecret, read);
         Assert.Equal("{\"metaPixelId\":\"1234567890\",\"tikTokPixelId\":null,\"googleAnalyticsId\":null}", await client.GetStringAsync("/api/marketing/config", Ct));
 
         const string bad = "short token value";
@@ -430,7 +437,7 @@ public class MarketingSettingsTests : TestBase
         Assert.Equal(adminBoth, await kept.Content.ReadAsStringAsync(Ct));
 
         var cleared = await client.SendAsync(Put(RoleNames.Admin, new { metaPixelId = "1234567890", metaCapiToken = "", tikTokEventsToken = (string?)null }), Ct);
-        Assert.Equal("{\"metaPixelId\":\"1234567890\",\"tikTokPixelId\":null,\"googleAnalyticsId\":null,\"metaCapiTokenSet\":false,\"tikTokEventsTokenSet\":true}",
+        Assert.Equal("{\"metaPixelId\":\"1234567890\",\"tikTokPixelId\":null,\"googleAnalyticsId\":null,\"metaCapiTokenSet\":false,\"tikTokEventsTokenSet\":true,\"googleAnalyticsApiSecretSet\":true}",
             await cleared.Content.ReadAsStringAsync(Ct));
     }
 }

@@ -14,7 +14,7 @@ using Xunit;
 
 namespace altinnendata_api.Tests;
 
-/// <summary>The server-side Purchase events to Meta and TikTok, against fake platforms that record each request.</summary>
+/// <summary>The server-side Purchase events to Meta, TikTok and Google Analytics, against fake platforms that record each request.</summary>
 [Collection("postgres")]
 public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
 {
@@ -24,6 +24,9 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
     private const string MetaToken = "EAAGmetaSecretTokenValue0123456789";
     private const string TikTokPixel = "BRU69P41M9ALI4R4B2QG";
     private const string TikTokToken = "tiktokSecretTokenValue0123456789";
+    private const string GaMeasurementId = "G-XYZ123ABC4";
+    private const string GaSecret = "gaSecretValue_0123456789";
+    private const string GaClientId = "1197596843.1673515099";
     private const string Email = " Ola.Nordmann@Example.NO ";
     private const string ConsentId = "3f2a6c1e-0b7d-4e8a-9c55-1d2e3f4a5b6c";
     private const string Reference = "AID-000042-1A2B3C4D";
@@ -38,6 +41,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
         public List<(Uri Uri, string? AccessToken, string? ContentType, string Body, List<(string Name, string? ContentType, string Value)>? Form, string Raw)> Requests { get; } = [];
         public Func<HttpResponseMessage> Meta { get; set; } = () => Json(HttpStatusCode.OK, """{"events_received":1,"fbtrace_id":"x"}""");
         public Func<HttpResponseMessage> TikTok { get; set; } = () => Json(HttpStatusCode.OK, """{"code":0,"message":"OK","request_id":"r","data":{}}""");
+        public Func<HttpResponseMessage> Ga { get; set; } = () => new HttpResponseMessage(HttpStatusCode.NoContent);
         public Exception? Throw { get; set; }
 
         public IEnumerable<(Uri Uri, string? AccessToken, string? ContentType, string Body, List<(string Name, string? ContentType, string Value)>? Form, string Raw)> To(string host) =>
@@ -64,7 +68,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
             var token = request.Headers.TryGetValues("Access-Token", out var values) ? values.Single() : null;
             lock (Requests) Requests.Add((request.RequestUri!, token, request.Content.Headers.ContentType?.MediaType, body, form, raw));
             if (Throw != null) throw Throw;
-            return request.RequestUri!.Host == "meta.test" ? Meta() : TikTok();
+            return request.RequestUri!.Host switch { "meta.test" => Meta(), "ga.test" => Ga(), _ => TikTok() };
         }
 
         public static HttpResponseMessage Json(HttpStatusCode status, string json) =>
@@ -102,6 +106,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
             ["Site:BaseUrl"] = "https://www.altinnendata.no",
             ["Marketing:MetaBaseUrl"] = "https://meta.test/v27.0",
             ["Marketing:TikTokBaseUrl"] = "https://tiktok.test/open_api/v1.3/",
+            ["Marketing:GoogleAnalyticsBaseUrl"] = "https://ga.test",
         };
         foreach (var (k, v) in extra ?? []) values[k] = v;
         var config = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
@@ -114,6 +119,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
         services.AddOrderMarketingEvents(config);
         services.AddHttpClient<MetaConversionsClient>().ConfigurePrimaryHttpMessageHandler(() => _fake);
         services.AddHttpClient<TikTokEventsClient>().ConfigurePrimaryHttpMessageHandler(() => _fake);
+        services.AddHttpClient<GoogleAnalyticsClient>().ConfigurePrimaryHttpMessageHandler(() => _fake);
         return services.BuildServiceProvider();
     }
 
@@ -123,7 +129,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
         return await scope.ServiceProvider.GetRequiredService<OrderMarketingEvents>().RunAsync(now, Ct);
     }
 
-    private static async Task SettingsAsync(ApplicationDbContext db, bool meta = true, bool tikTok = true)
+    private static async Task SettingsAsync(ApplicationDbContext db, bool meta = true, bool tikTok = true, bool ga = false)
     {
         await ShopSeed.EnsureAsync(db, Ct);
         var settings = await db.ShopSettings.SingleAsync(Ct);
@@ -131,6 +137,8 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
         settings.MetaCapiToken = meta ? MetaToken : null;
         settings.TikTokPixelId = TikTokPixel;
         settings.TikTokEventsToken = tikTok ? TikTokToken : null;
+        settings.GoogleAnalyticsId = ga ? GaMeasurementId : null;
+        settings.GoogleAnalyticsApiSecret = ga ? GaSecret : null;
         await db.SaveChangesAsync(Ct);
     }
 
@@ -148,10 +156,11 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
         await db.SaveChangesAsync(Ct);
     }
 
+    /// <summary>A consenting order. With <paramref name="ga"/>, Google Analytics is set up and the order has a client id.</summary>
     private static async Task<int> SeedAsync(ApplicationDbContext db, Action<Order>? edit = null, bool meta = true, bool tikTok = true,
-        DateTime? consentAt = null)
+        DateTime? consentAt = null, bool ga = false)
     {
-        await SettingsAsync(db, meta, tikTok);
+        await SettingsAsync(db, meta, tikTok, ga);
         await ConsentAsync(db, true, consentAt ?? AuthorizedAt.AddDays(-3));
         var order = new Order
         {
@@ -186,6 +195,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
             ClientUserAgent = UserAgent,
             EventSourceUrl = "https://www.altinnendata.no/no/shop/checkout/gaming-pc",
             MarketingEventsDueBy = AuthorizedAt.AddMinutes(-5).AddDays(7),
+            GaClientId = ga ? GaClientId : null,
         };
         edit?.Invoke(order);
         db.Orders.Add(order);
@@ -207,7 +217,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
     {
         var all = _logs.All;
         Assert.NotEmpty(_logs.Lines);
-        foreach (var secret in new[] { MetaToken, TikTokToken, Email.Trim(), Email.Trim().ToLowerInvariant(), "4791234567", "203.0.113.7", "ttp-cookie-value", "fb.1.1558571054389" })
+        foreach (var secret in new[] { MetaToken, TikTokToken, GaSecret, GaClientId, Email.Trim(), Email.Trim().ToLowerInvariant(), "4791234567", "203.0.113.7", "ttp-cookie-value", "fb.1.1558571054389" })
             Assert.DoesNotContain(secret, all, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(_logs.Lines, l => l.Category.StartsWith("System.Net.Http", StringComparison.Ordinal));
     }
@@ -218,9 +228,205 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
         Assert.Null(o.Fbc);
         Assert.Null(o.Ttp);
         Assert.Null(o.Ttclid);
+        Assert.Null(o.GaClientId);
         Assert.Null(o.ClientIp);
         Assert.Null(o.ClientUserAgent);
         Assert.Null(o.EventSourceUrl);
+    }
+
+    [Fact]
+    public async Task GoogleAnalytics_GetsThePurchaseOnce_WithTheDocumentedPayload()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SeedAsync(db, ga: true);
+        await using var services = Services(db);
+
+        Assert.Equal(3, await RunAsync(services, Now));
+
+        var ga = Assert.Single(_fake.To("ga.test"));
+        Assert.Equal($"https://ga.test/mp/collect?measurement_id={GaMeasurementId}&api_secret={GaSecret}", ga.Uri.AbsoluteUri);
+        Assert.Equal("application/json", ga.ContentType);
+        AssertJson($$"""
+            {
+              "client_id": "{{GaClientId}}",
+              "timestamp_micros": 1794657600000000,
+              "consent": { "ad_user_data": "DENIED", "ad_personalization": "DENIED" },
+              "events": [{
+                "name": "purchase",
+                "params": {
+                  "transaction_id": "{{Reference}}",
+                  "currency": "NOK",
+                  "value": 12990,
+                  "items": [{ "item_id": "gaming-pc", "item_name": "Gaming-PC", "price": 12990, "quantity": 1 }],
+                  "shipping": 500.5
+                }
+              }]
+            }
+            """, ga.Body);
+        Assert.DoesNotContain("203.0.113.7", ga.Body);
+        Assert.DoesNotContain("ola.nordmann", ga.Body, StringComparison.OrdinalIgnoreCase);
+
+        var o = await ReadAsync(db);
+        Assert.NotNull(o.GaEventSentAt);
+        Assert.Equal(1, o.GaEventAttempts);
+        Assert.Equal(Now, o.GaEventAttemptedAt);
+        AssertPersonalColumnsCleared(o);
+
+        Assert.Equal(0, await RunAsync(services, Now.AddHours(1)));
+        Assert.Single(_fake.To("ga.test"));
+        AssertNoSecretsLogged();
+    }
+
+    [Fact]
+    public async Task GoogleAnalytics_LeavesOutShipping_ForAPickup()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SeedAsync(db, o => { o.DeliveryMethod = DeliveryMethod.Pickup; o.DeliveryPriceInOre = 0; o.TotalInOre = o.BuildPriceInOre; }, ga: true);
+        await using var services = Services(db);
+
+        await RunAsync(services, Now);
+
+        var parameters = JsonNode.Parse(Assert.Single(_fake.To("ga.test")).Body)!["events"]![0]!["params"]!.AsObject();
+        Assert.False(parameters.ContainsKey("shipping"));
+        Assert.Equal(12990m, (decimal)parameters["value"]!);
+    }
+
+    public static TheoryData<string, string> GaSkips => new()
+    {
+        { "measurement id", "no measurement ID is set" },
+        { "api secret", "no API secret is set" },
+        { "client id", "the checkout sent no client id" },
+    };
+
+    [Theory]
+    [MemberData(nameof(GaSkips))]
+    public async Task GoogleAnalytics_IsSkipped_WithoutItsSettingsOrAClientId(string missing, string reason)
+    {
+        await using var db = await postgres.NewContextAsync();
+        var id = await SeedAsync(db, o => { if (missing == "client id") o.GaClientId = null; }, ga: true);
+        var settings = await db.ShopSettings.SingleAsync(Ct);
+        if (missing == "measurement id") settings.GoogleAnalyticsId = null;
+        if (missing == "api secret") settings.GoogleAnalyticsApiSecret = null;
+        await db.SaveChangesAsync(Ct);
+        await using var services = Services(db);
+
+        Assert.Equal(2, await RunAsync(services, Now));
+
+        Assert.Empty(_fake.To("ga.test"));
+        Assert.Single(_fake.To("meta.test"));
+        Assert.Single(_fake.To("tiktok.test"));
+        Assert.Contains(_logs.Lines, l => l.Message == $"Marketing: no Google Analytics purchase event is sent for order {id} now, {reason}");
+        var o = await ReadAsync(db);
+        Assert.Equal(0, o.GaEventAttempts);
+        Assert.Null(o.GaEventSentAt);
+        if (missing == "client id")
+        {
+            // Google Analytics can never send, so the order is finished once Meta and TikTok are.
+            AssertPersonalColumnsCleared(o);
+        }
+        else
+        {
+            // Google Analytics can still send once it is set up, so the client id stays.
+            Assert.Equal(GaClientId, o.GaClientId);
+        }
+    }
+
+    [Fact]
+    public async Task GoogleAnalytics_IsSentOnceItIsSetUp()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SeedAsync(db, ga: true);
+        (await db.ShopSettings.SingleAsync(Ct)).GoogleAnalyticsApiSecret = null;
+        await db.SaveChangesAsync(Ct);
+        await using var services = Services(db);
+        await RunAsync(services, Now);
+
+        (await db.ShopSettings.SingleAsync(Ct)).GoogleAnalyticsApiSecret = GaSecret;
+        await db.SaveChangesAsync(Ct);
+        Assert.Equal(1, await RunAsync(services, Now.AddHours(1)));
+
+        Assert.Single(_fake.To("ga.test"));
+        AssertPersonalColumnsCleared(await ReadAsync(db));
+    }
+
+    [Fact]
+    public async Task GoogleAnalytics_AFailedTry_IsRetriedOnce_AndNeverSentTwice()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SeedAsync(db, ga: true);
+        await using var services = Services(db);
+        _fake.Ga = () => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+
+        Assert.Equal(2, await RunAsync(services, Now));
+        Assert.Contains(_logs.Lines, l => l.Message.Contains("GoogleAnalytics refused the Purchase event") && l.Message.Contains("on try 1 with HTTP 503"));
+        await RunAsync(services, Now.AddMinutes(4));
+        Assert.Single(_fake.To("ga.test"));
+
+        _fake.Ga = () => new HttpResponseMessage(HttpStatusCode.NoContent);
+        Assert.Equal(1, await RunAsync(services, Now.AddMinutes(6)));
+        Assert.Equal(0, await RunAsync(services, Now.AddHours(2)));
+
+        Assert.Equal(2, _fake.To("ga.test").Count());
+        var o = await ReadAsync(db);
+        Assert.Equal(2, o.GaEventAttempts);
+        Assert.NotNull(o.GaEventSentAt);
+        AssertPersonalColumnsCleared(o);
+        AssertNoSecretsLogged();
+    }
+
+    [Fact]
+    public async Task GoogleAnalytics_IsNotSentAgain_WhileMetaRetries()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SeedAsync(db, ga: true);
+        await using var services = Services(db);
+        _fake.Meta = () => FakePlatforms.Json(HttpStatusCode.InternalServerError, "oops");
+
+        var at = Now;
+        for (var i = 0; i < 3; i++)
+        {
+            await RunAsync(services, at);
+            at += OrderMarketingEvents.Backoff(OrderMarketingEvents.MaxAttempts);
+        }
+
+        Assert.Equal(3, _fake.To("meta.test").Count());
+        Assert.Single(_fake.To("ga.test"));
+        var o = await ReadAsync(db);
+        Assert.Equal(1, o.GaEventAttempts);
+        Assert.NotNull(o.GaEventSentAt);
+        // Meta is still trying, so the ids stay.
+        Assert.Equal(GaClientId, o.GaClientId);
+    }
+
+    [Fact]
+    public async Task GoogleAnalytics_AWithdrawal_DuringTheTikTokSend_StopsIt()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await SeedAsync(db, ga: true);
+        await using var services = Services(db);
+        _fake.TikTok = () =>
+        {
+            using var other = postgres.NewContextOn(db);
+            other.Set<ConsentRecord>().Add(new ConsentRecord
+            {
+                ConsentId = Guid.Parse(ConsentId),
+                Marketing = false,
+                NoticeVersion = "2026-10-24",
+                SchemaVersion = 1,
+                DecidedAt = Now.AddMinutes(-1),
+                Source = ConsentSources.Settings
+            });
+            other.SaveChanges();
+            return FakePlatforms.Json(HttpStatusCode.OK, """{"code":0,"message":"OK","data":{}}""");
+        };
+
+        Assert.Equal(2, await RunAsync(services, Now));
+
+        Assert.Empty(_fake.To("ga.test"));
+        var o = await ReadAsync(db);
+        Assert.Null(o.GaEventSentAt);
+        AssertPersonalColumnsCleared(o);
+        Assert.Null(o.MarketingEventsDueBy);
     }
 
     [Fact]
@@ -559,7 +765,7 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
     public async Task AWithdrawnConsent_SendsNothing_AndClearsTheIds()
     {
         await using var db = await postgres.NewContextAsync();
-        await SeedAsync(db);
+        await SeedAsync(db, ga: true);
         await ConsentAsync(db, false, AuthorizedAt.AddMinutes(30));
         await using var services = Services(db);
 
@@ -806,14 +1012,15 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
     public async Task TwoRunsAtOnce_SendEachEventOnce()
     {
         await using var db = await postgres.NewContextAsync();
-        await SeedAsync(db);
+        await SeedAsync(db, ga: true);
         await using var services = Services(db);
 
         var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => RunAsync(services, Now), Ct)));
 
-        Assert.Equal(2, results.Sum());
+        Assert.Equal(3, results.Sum());
         Assert.Single(_fake.To("meta.test"));
         Assert.Single(_fake.To("tiktok.test"));
+        Assert.Single(_fake.To("ga.test"));
     }
 
     [Fact]
@@ -1069,5 +1276,6 @@ public class OrderMarketingEventsTests(PostgresDatabase postgres) : TestBase
         var factory = provider.GetRequiredService<IHttpClientFactory>();
         Assert.Equal(new Uri("https://graph.facebook.com/v27.0/"), factory.CreateClient(nameof(MetaConversionsClient)).BaseAddress);
         Assert.Equal(new Uri("https://business-api.tiktok.com/open_api/v1.3/"), factory.CreateClient(nameof(TikTokEventsClient)).BaseAddress);
+        Assert.Equal(new Uri("https://region1.google-analytics.com/"), factory.CreateClient(nameof(GoogleAnalyticsClient)).BaseAddress);
     }
 }

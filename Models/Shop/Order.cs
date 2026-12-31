@@ -154,6 +154,9 @@ namespace altinnendata_api.Models.Shop
         public string? Ttp { get; set; }
         public string? Ttclid { get; set; }
 
+        /// <summary>The Google Analytics client id from the <c>_ga</c> cookie at checkout. Cleared once the Purchase events are done.</summary>
+        public string? GaClientId { get; set; }
+
         /// <summary>The buyer's IP address and user agent at checkout, for the Purchase events. Cleared once the events are done.</summary>
         public string? ClientIp { get; set; }
         public string? ClientUserAgent { get; set; }
@@ -185,6 +188,15 @@ namespace altinnendata_api.Models.Shop
         public int TikTokEventAttempts { get; set; }
         public DateTime? TikTokEventAttemptedAt { get; set; }
         public DateTime? TikTokEventNextAttemptAt { get; set; }
+
+        /// <summary>
+        /// When the purchase event was accepted by Google Analytics, how many times and when last it was tried, and
+        /// the earliest next try. A null next try means due now.
+        /// </summary>
+        public DateTime? GaEventSentAt { get; set; }
+        public int GaEventAttempts { get; set; }
+        public DateTime? GaEventAttemptedAt { get; set; }
+        public DateTime? GaEventNextAttemptAt { get; set; }
 
         /// <summary>When the buyer's name, email, phone and address were removed, five years after the financial year of the sale.</summary>
         public DateTime? AnonymisedAt { get; set; }

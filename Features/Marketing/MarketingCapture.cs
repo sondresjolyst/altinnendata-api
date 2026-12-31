@@ -10,7 +10,8 @@ namespace altinnendata_api.Features.Marketing
 {
     /// <summary>
     /// The marketing ids the site sends with a checkout. <see cref="ConsentId"/> is the browser's consent id from the
-    /// consent banner. The rest are the Meta and TikTok cookies and click ids, and the page the checkout started from.
+    /// consent banner. The rest are the Meta and TikTok cookies and click ids, the Google Analytics client id, and the
+    /// page the checkout started from.
     /// </summary>
     public record CheckoutMarketing(
         string? ConsentId,
@@ -18,7 +19,8 @@ namespace altinnendata_api.Features.Marketing
         string? Fbc = null,
         string? Ttp = null,
         string? Ttclid = null,
-        string? PageUrl = null);
+        string? PageUrl = null,
+        string? GaClientId = null);
 
     /// <summary>
     /// Copies the marketing ids of a checkout onto its order, only when the consent log shows the buyer allowed
@@ -32,6 +34,7 @@ namespace altinnendata_api.Features.Marketing
         public const int MaxTtclidLength = 1000;
         public const int MaxPageUrlLength = 2048;
         public const int MaxUserAgentLength = 512;
+        public const int MaxGaClientIdLength = 64;
 
         /// <summary>How long a marketing consent counts, the same as the consent banner's max age.</summary>
         public static readonly TimeSpan ConsentMaxAge = TimeSpan.FromDays(365);
@@ -57,10 +60,11 @@ namespace altinnendata_api.Features.Marketing
                 || !TryToken(input.Fbc, MaxCookieLength, out var fbc)
                 || !TryToken(input.Ttp, MaxCookieLength, out var ttp)
                 || !TryToken(input.Ttclid, MaxTtclidLength, out var ttclid)
-                || !TryPageUrl(input.PageUrl, config, out var pageUrl))
+                || !TryPageUrl(input.PageUrl, config, out var pageUrl)
+                || !TryGaClientId(input.GaClientId, out var gaClientId))
                 return null;
 
-            return new CheckoutMarketing(consentId.ToString("D"), fbp, fbc, ttp, ttclid, pageUrl);
+            return new CheckoutMarketing(consentId.ToString("D"), fbp, fbc, ttp, ttclid, pageUrl, gaClientId);
         }
 
         /// <summary>
@@ -102,6 +106,7 @@ namespace altinnendata_api.Features.Marketing
             order.Fbc = accepted.Fbc;
             order.Ttp = accepted.Ttp;
             order.Ttclid = accepted.Ttclid;
+            order.GaClientId = accepted.GaClientId;
             order.ClientIp = PublicIp(http.Connection.RemoteIpAddress);
             order.ClientUserAgent = UserAgent(http);
             order.EventSourceUrl = accepted.PageUrl;
@@ -162,6 +167,21 @@ namespace altinnendata_api.Features.Marketing
             if (string.IsNullOrEmpty(value)) return true;
             if (value.Length > max || !value.All(c => c is > ' ' and <= '~')) return false;
             token = value;
+            return true;
+        }
+
+        /// <summary>
+        /// An optional Google Analytics client id: empty is absent, otherwise two positive numbers joined by a period,
+        /// the form Google recommends for the Measurement Protocol.
+        /// </summary>
+        private static bool TryGaClientId(string? value, out string? clientId)
+        {
+            clientId = null;
+            if (string.IsNullOrEmpty(value)) return true;
+            if (value.Length > MaxGaClientIdLength) return false;
+            var parts = value.Split('.');
+            if (parts.Length != 2 || !parts.All(p => p.Length > 0 && p.All(char.IsAsciiDigit) && p.Any(c => c != '0'))) return false;
+            clientId = value;
             return true;
         }
 

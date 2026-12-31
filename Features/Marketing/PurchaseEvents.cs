@@ -8,12 +8,14 @@ using altinnendata_api.Services;
 namespace altinnendata_api.Features.Marketing
 {
     /// <summary>
-    /// Builds the server-side Purchase event of an order for the Meta Conversions API and the TikTok Events API.
-    /// The event id is the order reference, the same id the browser pixels send, so each platform keeps one of the two.
+    /// Builds the server-side Purchase event of an order for the Meta Conversions API, the TikTok Events API and the
+    /// Google Analytics Measurement Protocol. The event id is the order reference, the same id the browser pixels send,
+    /// so each platform keeps one of the two.
     /// </summary>
     public static class PurchaseEvents
     {
         public const string EventName = "Purchase";
+        public const string GoogleAnalyticsEventName = "purchase";
         public const string Currency = "NOK";
         public const string Country = "no";
 
@@ -65,6 +67,9 @@ namespace altinnendata_api.Features.Marketing
 
         private static long UnixSeconds(DateTime at) =>
             new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeSeconds();
+
+        private static long UnixMicros(DateTime at) =>
+            (DateTime.SpecifyKind(at, DateTimeKind.Utc) - DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerMicrosecond;
 
         private static void AddIf(JsonObject target, string name, JsonNode? value)
         {
@@ -163,6 +168,38 @@ namespace altinnendata_api.Features.Marketing
             };
             AddIf(body, "test_event_code", Plain(testEventCode));
             return body;
+        }
+
+        /// <summary>
+        /// The body of <c>POST /mp/collect</c> for the Google Analytics Measurement Protocol. Google's value is the sum
+        /// of the item prices, so it is the build alone and delivery goes in shipping. The reference is the transaction
+        /// id, which Google uses to drop a repeat.
+        /// </summary>
+        public static JsonObject GoogleAnalyticsBody(Order order)
+        {
+            var parameters = new JsonObject
+            {
+                ["transaction_id"] = order.Reference,
+                ["currency"] = Currency,
+                ["value"] = Kroner(order.BuildPriceInOre),
+                ["items"] = new JsonArray(new JsonObject
+                {
+                    ["item_id"] = order.BuildSlug,
+                    ["item_name"] = order.BuildTitle,
+                    ["price"] = Kroner(order.BuildPriceInOre),
+                    ["quantity"] = 1
+                })
+            };
+            if (order.DeliveryPriceInOre > 0) parameters["shipping"] = Kroner(order.DeliveryPriceInOre);
+
+            return new JsonObject
+            {
+                ["client_id"] = order.GaClientId,
+                ["timestamp_micros"] = UnixMicros(order.AuthorizedAt!.Value),
+                // The site's tag grants Google Analytics only analytics storage, never ads use of the data.
+                ["consent"] = new JsonObject { ["ad_user_data"] = "DENIED", ["ad_personalization"] = "DENIED" },
+                ["events"] = new JsonArray(new JsonObject { ["name"] = GoogleAnalyticsEventName, ["params"] = parameters })
+            };
         }
     }
 }

@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261231111532_ManufacturerNameIgnoresCase";
+    public override string LastMigrationId => "20261231150505_AddGoogleAnalyticsPurchaseEvents";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1881,6 +1881,22 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
 
+                b.Property<string>("GaClientId")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTime?>("GaEventAttemptedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("GaEventAttempts")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime?>("GaEventNextAttemptAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTime?>("GaEventSentAt")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<string>("InvoiceNumber")
                     .HasMaxLength(50)
                     .HasColumnType("character varying(50)");
@@ -2224,6 +2240,10 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTime>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("GoogleAnalyticsApiSecret")
+                    .HasMaxLength(512)
+                    .HasColumnType("character varying(512)");
 
                 b.Property<string>("GoogleAnalyticsId")
                     .HasMaxLength(24)

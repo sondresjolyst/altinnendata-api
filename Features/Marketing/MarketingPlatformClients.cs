@@ -62,6 +62,30 @@ namespace altinnendata_api.Features.Marketing
         }
     }
 
+    /// <summary>
+    /// The Google Analytics 4 Measurement Protocol for a web stream. The base address is
+    /// <c>https://region1.google-analytics.com/</c>, Google's host for collection in the EU.
+    /// </summary>
+    public sealed class GoogleAnalyticsClient(HttpClient http)
+    {
+        public const string DefaultBaseUrl = "https://region1.google-analytics.com/";
+
+        /// <summary>
+        /// Posts <paramref name="body"/> to <c>mp/collect</c> with the measurement ID and the API secret in the query,
+        /// as Google requires. Google answers 2xx even for a malformed event, so success is any 2xx answer.
+        /// </summary>
+        public async Task<PlatformResult> SendAsync(string measurementId, string apiSecret, JsonObject body, CancellationToken ct)
+        {
+            var path = $"mp/collect?measurement_id={Uri.EscapeDataString(measurementId)}&api_secret={Uri.EscapeDataString(apiSecret)}";
+            using var request = new HttpRequestMessage(HttpMethod.Post, path)
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+            using var response = await http.SendAsync(request, ct);
+            return new PlatformResult(response.IsSuccessStatusCode, (int)response.StatusCode, null);
+        }
+    }
+
     internal static class ErrorCodes
     {
         /// <summary>The number at <paramref name="path"/> in the JSON answer, or null when there is none.</summary>
