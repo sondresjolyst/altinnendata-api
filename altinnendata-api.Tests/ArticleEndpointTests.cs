@@ -29,16 +29,15 @@ public class ArticleEndpointTests(BadRequestsTests.ApiFactory factory) : IClassF
     }
 
     [Theory]
-    [InlineData("/api/articles")]
-    [InlineData("/api/articles/some-slug")]
-    public async Task PublicRoutes_SignedOut_AreNotRefused(string path)
+    [InlineData("/api/articles", HttpStatusCode.OK)]
+    [InlineData("/api/articles/some-slug", HttpStatusCode.NotFound)]
+    public async Task PublicRoutes_SignedOut_AreServed(string path, HttpStatusCode expected)
     {
         var client = factory.CreateClient();
 
         var response = await client.GetAsync(path, TestContext.Current.CancellationToken);
 
-        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(expected, response.StatusCode);
     }
 
     [Fact]

@@ -147,7 +147,9 @@ public class ArticleMarkdownTests
     public void A_reference_definition_at_the_end_of_a_run_stays_intact()
     {
         var split = ArticleMarkdown.Split("Intro\n\n[ref]: http://x\n\n## H\n\nx");
+        Assert.Equal(2, split.Blocks.Count);
         Assert.Equal("Intro\n\n[ref]: http://x", Text(split.Blocks[0]).Body);
+        Assert.Equal("H", Text(split.Blocks[1]).Heading);
         Assert.Equal("x", Text(split.Blocks[1]).Body);
     }
 
