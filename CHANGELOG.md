@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.29.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.28.1...v1.29.0) (2026-12-31)
+
+
+### Features
+
+* **marketing:** send purchases to Google Analytics from the server ([#279](https://github.com/sondresjolyst/altinnendata-api/issues/279)) ([3d7858a](https://github.com/sondresjolyst/altinnendata-api/commit/3d7858a502dd0e1d97dcab6956d998fe7803d32f))
+
+
+### Bug Fixes
+
+* **components:** return 409 for duplicate category, condition and manufacturer keys ([#274](https://github.com/sondresjolyst/altinnendata-api/issues/274)) ([6aa3b43](https://github.com/sondresjolyst/altinnendata-api/commit/6aa3b4322ba1d3876890f7293b68c0b4a2700089))
+* **mcp:** check the image URL host without stripping brackets ([#277](https://github.com/sondresjolyst/altinnendata-api/issues/277)) ([bca59de](https://github.com/sondresjolyst/altinnendata-api/commit/bca59de9b0b37e16844846e7030a8d58ecaf3855))
+
 ## [1.28.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.28.0...v1.28.1) (2026-12-29)
 
 
