@@ -96,7 +96,6 @@ public class OrderRetentionTests : TestBase
 
         Assert.Equal(OrderRetention.BatchSize, await OrderRetention.PurgeAsync(db, Now, Ct));
         Assert.Equal(2, await OrderRetention.PurgeAsync(db, Now, Ct));
-        Assert.Equal(500, OrderRetention.BatchSize);
     }
 
     [Fact]

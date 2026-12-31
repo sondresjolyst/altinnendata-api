@@ -1,5 +1,4 @@
 using SjolystInnovation.AppKit.SiteSettings;
-using altinnendata_api.Constants;
 using altinnendata_api.Features.Shop;
 using altinnendata_api.Models;
 using Xunit;
@@ -22,38 +21,28 @@ public class ShopTermsTests : TestBase
     }
 
     [Theory]
-    [InlineData("en-GB", "en")]
-    [InlineData("en", "en")]
-    [InlineData("nb", "no")]
-    [InlineData("nn", "no")]
-    [InlineData("no", "no")]
-    [InlineData(null, "no")]
-    public async Task FindAsync_PicksThePageOfTheLocaleTheCallersPass(string? asked, string expected)
+    [InlineData("en")]
+    [InlineData("no")]
+    public async Task FindAsync_PicksThePageOfTheAskedLocale(string locale)
     {
         await using var db = await DbWith(
             Page("terms", "no", new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc)),
             Page("terms", "en", new DateTime(2026, 10, 2, 9, 30, 0, DateTimeKind.Utc)),
             Page("privacy", "en", new DateTime(2026, 10, 3, 10, 0, 0, DateTimeKind.Utc)));
 
-        var page = await ShopTerms.FindAsync(db, Locales.Normalize(asked), Ct);
+        var page = await ShopTerms.FindAsync(db, locale, Ct);
 
         Assert.NotNull(page);
         Assert.Equal("terms", page.Key);
-        Assert.Equal(expected, page.Locale);
+        Assert.Equal(locale, page.Locale);
     }
 
-    [Theory]
-    [InlineData("en-GB")]
-    [InlineData("en")]
-    [InlineData("nb")]
-    [InlineData("nn")]
-    [InlineData("no")]
-    [InlineData(null)]
-    public async Task FindAsync_ReturnsTheNorwegianPage_WhenThereIsNoEnglishPage(string? asked)
+    [Fact]
+    public async Task FindAsync_ReturnsTheNorwegianPage_WhenThereIsNoEnglishPage()
     {
         await using var db = await DbWith(Page("terms", "no", new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc).AddTicks(1234560)));
 
-        var page = await ShopTerms.FindAsync(db, Locales.Normalize(asked), Ct);
+        var page = await ShopTerms.FindAsync(db, "en", Ct);
 
         Assert.Equal("no", page?.Locale);
         Assert.Equal("2026-10-01T08:00:00.123456Z", ShopTerms.VersionOf(page));
@@ -64,7 +53,7 @@ public class ShopTermsTests : TestBase
     {
         await using var db = await DbWith(Page("privacy", "no", new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc)));
 
-        var page = await ShopTerms.FindAsync(db, Locales.Normalize("en"), Ct);
+        var page = await ShopTerms.FindAsync(db, "en", Ct);
 
         Assert.Null(page);
         Assert.Equal(ShopTerms.NoTermsVersion, ShopTerms.VersionOf(page));

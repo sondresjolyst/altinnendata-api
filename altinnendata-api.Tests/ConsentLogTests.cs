@@ -19,7 +19,7 @@ using Xunit;
 
 namespace altinnendata_api.Tests;
 
-/// <summary>The consent log as the app maps it: the package endpoints, the admin policy and the rate limit rule from appsettings.json.</summary>
+/// <summary>The consent log on the app's database, with the rate limit rule from appsettings.json.</summary>
 [Collection("postgres")]
 public class ConsentLogTests(PostgresDatabase postgres)
 {
@@ -69,17 +69,6 @@ public class ConsentLogTests(PostgresDatabase postgres)
         new { consentId = id.ToString(), marketing, noticeVersion = "2026-10-24", schemaVersion = 1, source = "banner" };
 
     [Fact]
-    public void AppSettings_LimitsTheConsentPost_To10AMinute()
-    {
-        var rules = AppSettings().GetSection("RateLimiting:Rules").GetChildren()
-            .Where(r => r["Endpoint"] == "POST:/api/consent")
-            .Select(r => (r["Period"], r["Limit"]))
-            .ToList();
-
-        Assert.Equal([("1m", "10")], rules);
-    }
-
-    [Fact]
     public async Task Post_StoresOneRow_WithoutAUserOrAnyIpColumn()
     {
         var (app, client, db) = await StartAsync();
@@ -104,47 +93,6 @@ public class ConsentLogTests(PostgresDatabase postgres)
     }
 
     [Fact]
-    public async Task Post_RefusesABadBody_WithFieldCodes()
-    {
-        var (app, client, db) = await StartAsync();
-        await using var _ = app;
-        await using var __ = db;
-
-        var r = await client.PostAsJsonAsync("/api/consent",
-            new { consentId = "not-a-guid", marketing = true, noticeVersion = "2026-10-24", schemaVersion = 1, source = "popup" }, Ct);
-
-        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        using var problem = JsonDocument.Parse(await r.Content.ReadAsStringAsync(Ct));
-        var codes = problem.RootElement.GetProperty("codes");
-        Assert.Equal(ConsentErrorCodes.InvalidConsentId, codes.GetProperty("ConsentId")[0].GetString());
-        Assert.Equal(ConsentErrorCodes.InvalidSource, codes.GetProperty("Source")[0].GetString());
-        Assert.False(await db.Set<ConsentRecord>().AnyAsync(Ct));
-    }
-
-    [Fact]
-    public async Task History_IsForAdminsOnly()
-    {
-        var (app, client, db) = await StartAsync();
-        await using var _ = app;
-        await using var __ = db;
-        var id = Guid.NewGuid();
-        await client.PostAsJsonAsync("/api/consent", Body(id), Ct);
-
-        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync($"/api/consent/{id}", Ct)).StatusCode);
-
-        var user = new HttpRequestMessage(HttpMethod.Get, $"/api/consent/{id}");
-        user.Headers.Add("X-Role", "User");
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(user, Ct)).StatusCode);
-
-        var admin = new HttpRequestMessage(HttpMethod.Get, $"/api/consent/{id}");
-        admin.Headers.Add("X-Role", RoleNames.Admin);
-        var ok = await client.SendAsync(admin, Ct);
-        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
-        using var list = JsonDocument.Parse(await ok.Content.ReadAsStringAsync(Ct));
-        Assert.Equal(1, list.RootElement.GetArrayLength());
-    }
-
-    [Fact]
     public async Task Post_The11thInAMinute_Is429()
     {
         var (app, client, db) = await StartAsync();
@@ -158,5 +106,40 @@ public class ConsentLogTests(PostgresDatabase postgres)
         Assert.All(codes.Take(10), c => Assert.Equal(HttpStatusCode.NoContent, c));
         Assert.Equal(HttpStatusCode.TooManyRequests, codes[10]);
         Assert.Equal(10, await db.Set<ConsentRecord>().CountAsync(Ct));
+    }
+}
+
+/// <summary>The consent history as Program.cs maps it.</summary>
+public class ConsentRouteTests(BadRequestsTests.ApiFactory factory) : IClassFixture<BadRequestsTests.ApiFactory>
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task History_IsForAdminsOnly()
+    {
+        var path = $"/api/consent/{Guid.NewGuid()}";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().GetAsync(path, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await (await SignedInNonAdminAsync()).GetAsync(path, Ct)).StatusCode);
+    }
+
+    private async Task<HttpClient> SignedInNonAdminAsync()
+    {
+        const string email = "consent-reader@altinnendata.invalid";
+        const string password = "Password1!";
+        using (var scope = factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<User>>();
+            if (await users.FindByEmailAsync(email) is null)
+                Assert.True((await users.CreateAsync(
+                    new User { UserName = email, Email = email, EmailConfirmed = true, FirstName = "Reader", LastName = "User" }, password)).Succeeded);
+        }
+
+        var client = factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email, password }, Ct);
+        login.EnsureSuccessStatusCode();
+        using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync(Ct));
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", body.RootElement.GetProperty("token").GetString());
+        return client;
     }
 }

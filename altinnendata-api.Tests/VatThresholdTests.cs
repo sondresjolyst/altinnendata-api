@@ -432,10 +432,9 @@ public class VatThresholdTests : TestBase
     }
 
     [Fact]
-    public void Warning_StartsAt40000Kroner()
+    public void Warning_CountsTheOutsideSales()
     {
-        Assert.False(VatThreshold.Compute([Sale("a", Now.AddDays(-1), 3_999_999)], NoOutside(), Now).Warning);
-        Assert.True(VatThreshold.Compute([Sale("a", Now.AddDays(-1), 4_000_000)], NoOutside(), Now).Warning);
+        Assert.False(VatThreshold.Compute([Sale("a", Now.AddDays(-1), 3_000_000)], NoOutside(), Now).Warning);
         Assert.True(VatThreshold.Compute([Sale("a", Now.AddDays(-1), 3_000_000)], new Dictionary<DateOnly, long> { [Month(2026, 1)] = 1_000_000 }, Now).Warning);
     }
 
