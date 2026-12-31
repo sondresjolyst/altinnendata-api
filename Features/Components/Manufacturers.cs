@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
@@ -75,7 +74,7 @@ namespace altinnendata_api.Features.Components
 
         /// <summary>Another request saved a manufacturer with the same name between the check and the save.</summary>
         private static bool IsNameConflict(DbUpdateException ex) =>
-            Parts.Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: NameIndex };
+            PostgresError.IsUniqueViolation(ex, NameIndex);
 
         private static IResult NameTaken() =>
             TypedResults.Problem("A manufacturer with that name already exists.", statusCode: StatusCodes.Status409Conflict);

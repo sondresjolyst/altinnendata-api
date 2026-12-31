@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
@@ -85,7 +84,7 @@ namespace altinnendata_api.Features.Components
 
         /// <summary>Another request took the key between the check and the save.</summary>
         private static bool IsKeyConflict(DbUpdateException ex) =>
-            Parts.Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: KeyIndex };
+            PostgresError.IsUniqueViolation(ex, KeyIndex);
 
         private static IResult KeyTaken() =>
             TypedResults.Problem("A category with that key already exists.", statusCode: StatusCodes.Status409Conflict);
