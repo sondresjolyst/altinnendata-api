@@ -1,0 +1,209 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using altinnendata_api.Features.ComponentConditions;
+using altinnendata_api.Features.Components;
+using altinnendata_api.Models;
+using Xunit;
+
+namespace altinnendata_api.Tests;
+
+/// <summary>Category, condition and manufacturer writes that clash with an existing key, locale or name.</summary>
+[Collection("postgres")]
+public class ComponentConflictTests(PostgresDatabase postgres)
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static CategoryInput Category(string key, List<CategoryTranslationInput>? translations = null) => new()
+    {
+        Key = key,
+        Translations = translations ?? [new("no", "Kjøler"), new("en", "Cooler")]
+    };
+
+    private static ComponentConditionInput Condition(string key) => new()
+    {
+        Key = key,
+        Translations = [new("no", "Brukt"), new("en", "Used")]
+    };
+
+    private static ApplicationDbContext With(ApplicationDbContext existing, IInterceptor interceptor) =>
+        new(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(existing.Database.GetConnectionString())
+            .AddInterceptors(interceptor)
+            .Options);
+
+    private static int Status(IResult result) => Assert.IsType<ProblemHttpResult>(result).StatusCode;
+
+    [Fact]
+    public void Category_with_the_same_locale_in_another_case_is_refused()
+    {
+        var result = new CategoryValidator().Validate(Category("cooler", [new("no", "Kjøler"), new("NO", "Kjøler 2")]));
+
+        Assert.Contains(result.Errors, e => e.ErrorMessage == "Each locale may only appear once.");
+    }
+
+    [Fact]
+    public async Task Category_create_racing_another_create_of_the_same_key_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await using var creating = With(db, new AfterFirstQuery(async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            Assert.IsType<Ok<CategoryDto>>(await Categories.Create(Category("cooler"), other, Ct));
+        }));
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Categories.Create(Category("cooler"), creating, Ct)));
+    }
+
+    [Fact]
+    public async Task Category_update_replaces_the_key_and_translations()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Assert.IsType<Ok<CategoryDto>>(await Categories.Create(Category("cooler"), db, Ct)).Value!;
+
+        await using var updating = postgres.NewContextOn(db);
+        var result = await Categories.Update(created.Id, Category("fan", [new("no", "Vifte")]), updating, Ct);
+
+        var updated = Assert.IsType<Ok<CategoryDto>>(result).Value!;
+        Assert.Equal(("fan", "Vifte"), (updated.Key, updated.Name));
+        Assert.Equal([new CategoryTranslationInput("no", "Vifte")], updated.Translations);
+    }
+
+    [Fact]
+    public async Task Category_update_to_a_key_another_category_has_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await Categories.Create(Category("fan"), db, Ct);
+        var created = Assert.IsType<Ok<CategoryDto>>(await Categories.Create(Category("cooler"), db, Ct)).Value!;
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Categories.Update(created.Id, Category("fan"), db, Ct)));
+    }
+
+    [Fact]
+    public async Task Category_update_racing_another_create_of_the_same_key_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Assert.IsType<Ok<CategoryDto>>(await Categories.Create(Category("cooler"), db, Ct)).Value!;
+        await using var updating = With(db, new AfterQueryContaining("EXISTS", async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            Assert.IsType<Ok<CategoryDto>>(await Categories.Create(Category("fan"), other, Ct));
+        }));
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Categories.Update(created.Id, Category("fan"), updating, Ct)));
+    }
+
+    [Fact]
+    public async Task Condition_create_racing_another_create_of_the_same_key_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await using var creating = With(db, new AfterFirstQuery(async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            Assert.IsType<Ok<ComponentConditionDto>>(await ComponentConditionEndpoints.Create(Condition("brukt"), other, Ct));
+        }));
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await ComponentConditionEndpoints.Create(Condition("brukt"), creating, Ct)));
+    }
+
+    [Fact]
+    public async Task Condition_update_replaces_the_key_and_translations()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Assert.IsType<Ok<ComponentConditionDto>>(await ComponentConditionEndpoints.Create(Condition("brukt"), db, Ct)).Value!;
+        var input = new ComponentConditionInput { Key = "ny", SortOrder = 5, Translations = [new("no", "Ny")] };
+
+        await using var updating = postgres.NewContextOn(db);
+        var updated = Assert.IsType<Ok<ComponentConditionDto>>(await ComponentConditionEndpoints.Update(created.Id, input, updating, Ct)).Value!;
+
+        Assert.Equal(("ny", "Ny", 5), (updated.Key, updated.Name, updated.SortOrder));
+        Assert.Equal([new ComponentConditionTranslationInput("no", "Ny")], updated.Translations);
+    }
+
+    [Fact]
+    public async Task Condition_update_of_an_unknown_condition_is_not_found()
+    {
+        await using var db = await postgres.NewContextAsync();
+
+        Assert.IsType<NotFound>(await ComponentConditionEndpoints.Update(999, Condition("brukt"), db, Ct));
+    }
+
+    [Fact]
+    public async Task Condition_update_to_a_key_another_condition_has_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await ComponentConditionEndpoints.Create(Condition("ny"), db, Ct);
+        var created = Assert.IsType<Ok<ComponentConditionDto>>(await ComponentConditionEndpoints.Create(Condition("brukt"), db, Ct)).Value!;
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await ComponentConditionEndpoints.Update(created.Id, Condition("ny"), db, Ct)));
+    }
+
+    [Fact]
+    public async Task Condition_update_racing_another_create_of_the_same_key_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var created = Assert.IsType<Ok<ComponentConditionDto>>(await ComponentConditionEndpoints.Create(Condition("brukt"), db, Ct)).Value!;
+        await using var updating = With(db, new AfterQueryContaining("EXISTS", async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            Assert.IsType<Ok<ComponentConditionDto>>(await ComponentConditionEndpoints.Create(Condition("ny"), other, Ct));
+        }));
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await ComponentConditionEndpoints.Update(created.Id, Condition("ny"), updating, Ct)));
+    }
+
+    private static async Task<int> NewManufacturerAsync(ApplicationDbContext db, string name) =>
+        Assert.IsType<Ok<ManufacturerDto>>(await Manufacturers.Create(new ManufacturerInput(name), db, Ct)).Value!.Id;
+
+    [Fact]
+    public async Task Manufacturer_rename_saves_the_trimmed_name()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var id = await NewManufacturerAsync(db, "Arctic");
+
+        var renamed = Assert.IsType<Ok<ManufacturerDto>>(await Manufacturers.Rename(id, new ManufacturerInput(" Noctua "), db, Ct));
+
+        Assert.Equal(new ManufacturerDto(id, "Noctua"), renamed.Value);
+    }
+
+    [Fact]
+    public async Task Manufacturer_rename_to_a_name_another_has_in_any_case_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        await NewManufacturerAsync(db, "Noctua");
+        var id = await NewManufacturerAsync(db, "Arctic");
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Manufacturers.Rename(id, new ManufacturerInput("noctua"), db, Ct)));
+    }
+
+    [Fact]
+    public async Task Manufacturer_rename_racing_another_create_of_the_same_name_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var id = await NewManufacturerAsync(db, "Arctic");
+        await using var renaming = With(db, new AfterQueryContaining("lower(", async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            await NewManufacturerAsync(other, "Noctua");
+        }));
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Manufacturers.Rename(id, new ManufacturerInput("Noctua"), renaming, Ct)));
+    }
+
+    [Fact]
+    public async Task Manufacturer_create_racing_another_create_of_the_same_name_answers_with_the_other()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var otherId = 0;
+        await using var creating = With(db, new AfterFirstQuery(async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            otherId = await NewManufacturerAsync(other, "Noctua");
+        }));
+
+        var (manufacturer, existing) = await Manufacturers.CreateCoreAsync("Noctua", creating, Ct);
+
+        Assert.Equal((otherId, "Noctua", true), (manufacturer.Id, manufacturer.Name, existing));
+    }
+}

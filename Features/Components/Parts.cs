@@ -197,7 +197,7 @@ namespace altinnendata_api.Features.Components
             _ => null
         };
 
-        private static PostgresException? Postgres(Exception ex)
+        internal static PostgresException? Postgres(Exception ex)
         {
             for (var e = ex; e != null; e = e.InnerException)
             {

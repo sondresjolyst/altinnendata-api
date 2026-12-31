@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using altinnendata_api.Constants;
 using altinnendata_api.Infrastructure;
 using altinnendata_api.Models;
@@ -24,14 +25,20 @@ namespace altinnendata_api.Features.Components
         public static async Task<IResult> Create(CategoryInput body, ApplicationDbContext db, CancellationToken ct)
         {
             var key = body.Key.Trim().ToLowerInvariant();
-            if (await db.ComponentCategories.AnyAsync(c => c.Key == key, ct))
-                return TypedResults.Problem("A category with that key already exists.", statusCode: StatusCodes.Status409Conflict);
+            if (await db.ComponentCategories.AnyAsync(c => c.Key == key, ct)) return KeyTaken();
 
             var category = new ComponentCategory { Key = key, SortOrder = body.SortOrder };
             ApplyTranslations(category, body);
 
             db.ComponentCategories.Add(category);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (IsKeyConflict(ex))
+            {
+                return KeyTaken();
+            }
             return TypedResults.Ok(ToDto(category, Locales.Default));
         }
 
@@ -41,8 +48,7 @@ namespace altinnendata_api.Features.Components
             if (category == null) return TypedResults.NotFound();
 
             var key = body.Key.Trim().ToLowerInvariant();
-            if (await db.ComponentCategories.AnyAsync(c => c.Id != id && c.Key == key, ct))
-                return TypedResults.Problem("A category with that key already exists.", statusCode: StatusCodes.Status409Conflict);
+            if (await db.ComponentCategories.AnyAsync(c => c.Id != id && c.Key == key, ct)) return KeyTaken();
 
             category.Key = key;
             category.SortOrder = body.SortOrder;
@@ -51,7 +57,14 @@ namespace altinnendata_api.Features.Components
             category.Translations.Clear();
             ApplyTranslations(category, body);
 
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (IsKeyConflict(ex))
+            {
+                return KeyTaken();
+            }
             return TypedResults.Ok(ToDto(category, Locales.Default));
         }
 
@@ -67,6 +80,15 @@ namespace altinnendata_api.Features.Components
             await db.SaveChangesAsync(ct);
             return TypedResults.NoContent();
         }
+
+        private const string KeyIndex = "IX_ComponentCategories_Key";
+
+        /// <summary>Another request took the key between the check and the save.</summary>
+        private static bool IsKeyConflict(DbUpdateException ex) =>
+            Parts.Postgres(ex) is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: KeyIndex };
+
+        private static IResult KeyTaken() =>
+            TypedResults.Problem("A category with that key already exists.", statusCode: StatusCodes.Status409Conflict);
 
         private static void ApplyTranslations(ComponentCategory category, CategoryInput body)
         {

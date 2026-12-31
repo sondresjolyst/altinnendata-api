@@ -48,6 +48,10 @@ namespace altinnendata_api.Features.Components
                 .Must(list => list.Any(t => string.Equals(t.Locale, Locales.Default, StringComparison.OrdinalIgnoreCase)))
                 .WithMessage($"A name for the default locale ({Locales.Default}) is required.");
 
+            RuleFor(x => x.Translations)
+                .Must(list => list.Select(t => t.Locale?.ToLowerInvariant()).Distinct().Count() == list.Count)
+                .WithMessage("Each locale may only appear once.");
+
             RuleForEach(x => x.Translations).ChildRules(t =>
             {
                 t.RuleFor(x => x.Locale).NotEmpty().Must(Locales.IsSupported).WithMessage("Unsupported locale.");
