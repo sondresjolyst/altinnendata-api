@@ -2,18 +2,21 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using SjolystInnovation.AppKit.Vipps;
+using altinnendata_api.Features.Shop;
 using altinnendata_api.Models.Shop;
 using altinnendata_api.Services;
 
 namespace altinnendata_api.Features.Marketing
 {
     /// <summary>
-    /// Builds the server-side Purchase event of an order for the Meta Conversions API and the TikTok Events API.
-    /// The event id is the order reference, the same id the browser pixels send, so each platform keeps one of the two.
+    /// Builds the server-side Purchase event of an order for the Meta Conversions API, the TikTok Events API and the
+    /// Google Analytics Measurement Protocol. For Meta and TikTok the event id is the order reference, the same id the
+    /// browser pixels send, so each keeps one of the two. Google Analytics gets the reference as the transaction id.
     /// </summary>
     public static class PurchaseEvents
     {
         public const string EventName = "Purchase";
+        public const string GoogleAnalyticsEventName = "purchase";
         public const string Currency = "NOK";
         public const string Country = "no";
 
@@ -65,6 +68,9 @@ namespace altinnendata_api.Features.Marketing
 
         private static long UnixSeconds(DateTime at) =>
             new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeSeconds();
+
+        private static long UnixMicros(DateTime at) =>
+            (DateTime.SpecifyKind(at, DateTimeKind.Utc) - DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerMicrosecond;
 
         private static void AddIf(JsonObject target, string name, JsonNode? value)
         {
@@ -163,6 +169,42 @@ namespace altinnendata_api.Features.Marketing
             };
             AddIf(body, "test_event_code", Plain(testEventCode));
             return body;
+        }
+
+        /// <summary>
+        /// The body of <c>POST /mp/collect</c> for the Google Analytics Measurement Protocol. Google's value is the sum
+        /// of the item prices without shipping or tax, so it is the build without VAT. Shipping is the delivery without
+        /// VAT, and tax is the order's VAT on both, so the three add up to the total the buyer paid.
+        /// </summary>
+        public static JsonObject GoogleAnalyticsBody(Order order)
+        {
+            var buildVat = Vat.BuildOf(order);
+            var deliveryVat = Vat.DeliveryOf(order);
+            var buildNet = Kroner(order.BuildPriceInOre - buildVat);
+            var parameters = new JsonObject
+            {
+                ["transaction_id"] = order.Reference,
+                ["currency"] = Currency,
+                ["value"] = buildNet,
+                ["items"] = new JsonArray(new JsonObject
+                {
+                    ["item_id"] = order.BuildSlug,
+                    ["item_name"] = order.BuildTitle,
+                    ["price"] = buildNet,
+                    ["quantity"] = 1
+                })
+            };
+            if (order.DeliveryPriceInOre > 0) parameters["shipping"] = Kroner(order.DeliveryPriceInOre - deliveryVat);
+            if (buildVat + deliveryVat > 0) parameters["tax"] = Kroner(buildVat + deliveryVat);
+
+            return new JsonObject
+            {
+                ["client_id"] = order.GaClientId,
+                ["timestamp_micros"] = UnixMicros(order.AuthorizedAt!.Value),
+                // The site's tag grants Google Analytics only analytics storage, never ads use of the data.
+                ["consent"] = new JsonObject { ["ad_user_data"] = "DENIED", ["ad_personalization"] = "DENIED" },
+                ["events"] = new JsonArray(new JsonObject { ["name"] = GoogleAnalyticsEventName, ["params"] = parameters })
+            };
         }
     }
 }

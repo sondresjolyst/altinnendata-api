@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using SjolystInnovation.AppKit.Consent;
 using altinnendata_api.Models;
@@ -10,7 +11,8 @@ namespace altinnendata_api.Features.Marketing
 {
     /// <summary>
     /// The marketing ids the site sends with a checkout. <see cref="ConsentId"/> is the browser's consent id from the
-    /// consent banner. The rest are the Meta and TikTok cookies and click ids, and the page the checkout started from.
+    /// consent banner. The rest are the Meta and TikTok cookies and click ids, the Google Analytics client id, and the
+    /// page the checkout started from.
     /// </summary>
     public record CheckoutMarketing(
         string? ConsentId,
@@ -18,15 +20,19 @@ namespace altinnendata_api.Features.Marketing
         string? Fbc = null,
         string? Ttp = null,
         string? Ttclid = null,
-        string? PageUrl = null);
+        string? PageUrl = null,
+        string? GaClientId = null);
 
     /// <summary>
     /// Copies the marketing ids of a checkout onto its order, only when the consent log shows the buyer allowed
     /// marketing. Invalid string values drop all of it, and the checkout goes on without it. A value of the wrong
     /// JSON type fails the binding of the whole checkout request instead.
     /// </summary>
-    public static class MarketingCapture
+    public static partial class MarketingCapture
     {
+        [GeneratedRegex(@"^[1-9][0-9]{0,19}\.[1-9][0-9]{0,19}$")]
+        private static partial Regex GaClientIdPattern();
+
         public const int MaxConsentIdLength = 64;
         public const int MaxCookieLength = 256;
         public const int MaxTtclidLength = 1000;
@@ -40,8 +46,9 @@ namespace altinnendata_api.Features.Marketing
         public static readonly TimeSpan SendWindow = TimeSpan.FromDays(7);
 
         /// <summary>
-        /// How long after the reservation a Purchase event may be sent. Both platforms deduplicate the browser and
-        /// server events only within 48 hours, so a later server event would count the purchase twice.
+        /// How long after the reservation a Purchase event may be sent. Meta and TikTok deduplicate the browser and
+        /// server events only within 48 hours, so a later server event would count the purchase twice. Google
+        /// Analytics takes events backdated up to 72 hours.
         /// </summary>
         public static readonly TimeSpan SendDeadline = TimeSpan.FromHours(47);
 
@@ -57,10 +64,11 @@ namespace altinnendata_api.Features.Marketing
                 || !TryToken(input.Fbc, MaxCookieLength, out var fbc)
                 || !TryToken(input.Ttp, MaxCookieLength, out var ttp)
                 || !TryToken(input.Ttclid, MaxTtclidLength, out var ttclid)
-                || !TryPageUrl(input.PageUrl, config, out var pageUrl))
+                || !TryPageUrl(input.PageUrl, config, out var pageUrl)
+                || !TryGaClientId(input.GaClientId, out var gaClientId))
                 return null;
 
-            return new CheckoutMarketing(consentId.ToString("D"), fbp, fbc, ttp, ttclid, pageUrl);
+            return new CheckoutMarketing(consentId.ToString("D"), fbp, fbc, ttp, ttclid, pageUrl, gaClientId);
         }
 
         /// <summary>
@@ -102,6 +110,7 @@ namespace altinnendata_api.Features.Marketing
             order.Fbc = accepted.Fbc;
             order.Ttp = accepted.Ttp;
             order.Ttclid = accepted.Ttclid;
+            order.GaClientId = accepted.GaClientId;
             order.ClientIp = PublicIp(http.Connection.RemoteIpAddress);
             order.ClientUserAgent = UserAgent(http);
             order.EventSourceUrl = accepted.PageUrl;
@@ -162,6 +171,19 @@ namespace altinnendata_api.Features.Marketing
             if (string.IsNullOrEmpty(value)) return true;
             if (value.Length > max || !value.All(c => c is > ' ' and <= '~')) return false;
             token = value;
+            return true;
+        }
+
+        /// <summary>
+        /// An optional Google Analytics client id: empty is absent, otherwise two positive numbers of at most 20 digits
+        /// joined by a period, the form Google recommends for the Measurement Protocol. The app uses the same pattern.
+        /// </summary>
+        private static bool TryGaClientId(string? value, out string? clientId)
+        {
+            clientId = null;
+            if (string.IsNullOrEmpty(value)) return true;
+            if (!GaClientIdPattern().IsMatch(value)) return false;
+            clientId = value;
             return true;
         }
 

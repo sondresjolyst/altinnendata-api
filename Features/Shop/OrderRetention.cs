@@ -111,6 +111,7 @@ namespace altinnendata_api.Features.Shop
             order.Fbc = null;
             order.Ttp = null;
             order.Ttclid = null;
+            order.GaClientId = null;
             order.ClientIp = null;
             order.ClientUserAgent = null;
             order.EventSourceUrl = null;

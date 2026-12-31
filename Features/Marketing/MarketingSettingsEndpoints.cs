@@ -16,7 +16,8 @@ namespace altinnendata_api.Features.Marketing
         }
 
         private static MarketingSettingsDto AdminView(ShopSettings settings) =>
-            new(settings.MetaPixelId, settings.TikTokPixelId, settings.GoogleAnalyticsId, settings.MetaCapiToken != null, settings.TikTokEventsToken != null);
+            new(settings.MetaPixelId, settings.TikTokPixelId, settings.GoogleAnalyticsId, settings.MetaCapiToken != null, settings.TikTokEventsToken != null,
+                settings.GoogleAnalyticsApiSecret != null);
 
         public static async Task<IResult> Update(UpdateMarketingSettingsDto dto, ApplicationDbContext db, CancellationToken ct)
         {
@@ -27,6 +28,7 @@ namespace altinnendata_api.Features.Marketing
             settings.GoogleAnalyticsId = UpdateMarketingSettingsDto.Normalize(dto.GoogleAnalyticsId);
             settings.MetaCapiToken = UpdateMarketingSettingsDto.NextToken(dto.MetaCapiToken, settings.MetaCapiToken);
             settings.TikTokEventsToken = UpdateMarketingSettingsDto.NextToken(dto.TikTokEventsToken, settings.TikTokEventsToken);
+            settings.GoogleAnalyticsApiSecret = UpdateMarketingSettingsDto.NextToken(dto.GoogleAnalyticsApiSecret, settings.GoogleAnalyticsApiSecret);
             settings.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
 

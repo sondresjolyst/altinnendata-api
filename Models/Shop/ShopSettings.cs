@@ -23,6 +23,10 @@ namespace altinnendata_api.Models.Shop
 
         /// <summary>The access token for the TikTok Events API. Write-only: no endpoint returns it.</summary>
         public string? TikTokEventsToken { get; set; }
+
+        /// <summary>The API secret for the Google Analytics Measurement Protocol. Write-only: no endpoint returns it.</summary>
+        public string? GoogleAnalyticsApiSecret { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     }

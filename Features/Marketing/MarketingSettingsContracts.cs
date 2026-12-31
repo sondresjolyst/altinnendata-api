@@ -4,17 +4,18 @@ using FluentValidation;
 namespace altinnendata_api.Features.Marketing
 {
     /// <summary>
-    /// The admin's marketing settings. Each ID is null while that tool is off. The access tokens are write-only,
-    /// so only whether each one is set is returned.
+    /// The admin's marketing settings. Each ID is null while that tool is off. The access tokens and the API secret
+    /// are write-only, so only whether each one is set is returned.
     /// </summary>
-    public record MarketingSettingsDto(string? MetaPixelId, string? TikTokPixelId, string? GoogleAnalyticsId, bool MetaCapiTokenSet, bool TikTokEventsTokenSet);
+    public record MarketingSettingsDto(string? MetaPixelId, string? TikTokPixelId, string? GoogleAnalyticsId, bool MetaCapiTokenSet,
+        bool TikTokEventsTokenSet, bool GoogleAnalyticsApiSecretSet);
 
     /// <summary>What the site needs to load its marketing tools. The app loads them only after the visitor's consent.</summary>
     public record MarketingConfigDto(string? MetaPixelId, string? TikTokPixelId, string? GoogleAnalyticsId);
 
     /// <summary>
     /// Replaces the two pixel IDs and the Google Analytics measurement ID. A missing ID turns that tool off.
-    /// Each access token is kept when missing or null, cleared when empty, and replaced otherwise.
+    /// Each access token and the API secret is kept when missing or null, cleared when empty, and replaced otherwise.
     /// </summary>
     public partial class UpdateMarketingSettingsDto
     {
@@ -23,6 +24,7 @@ namespace altinnendata_api.Features.Marketing
         public const string GoogleAnalyticsIdField = "googleAnalyticsId";
         public const string MetaCapiTokenField = "metaCapiToken";
         public const string TikTokEventsTokenField = "tikTokEventsToken";
+        public const string GoogleAnalyticsApiSecretField = "googleAnalyticsApiSecret";
         public const int MinTokenLength = 20;
         public const int MaxTokenLength = 512;
 
@@ -40,6 +42,9 @@ namespace altinnendata_api.Features.Marketing
 
         /// <summary>The TikTok Events API access token. Null keeps the stored token, empty clears it.</summary>
         public string? TikTokEventsToken { get; set; }
+
+        /// <summary>The Google Analytics Measurement Protocol API secret. Null keeps the stored secret, empty clears it.</summary>
+        public string? GoogleAnalyticsApiSecret { get; set; }
 
         [GeneratedRegex("^[0-9]{5,20}$")]
         private static partial Regex PixelIdPattern();
@@ -117,6 +122,11 @@ namespace altinnendata_api.Features.Marketing
                 .Must(UpdateMarketingSettingsDto.IsValidToken)
                 .OverridePropertyName(UpdateMarketingSettingsDto.TikTokEventsTokenField)
                 .WithMessage("The TikTok Events API token must be 20 to 512 printable characters without spaces.");
+
+            RuleFor(x => x.GoogleAnalyticsApiSecret)
+                .Must(UpdateMarketingSettingsDto.IsValidToken)
+                .OverridePropertyName(UpdateMarketingSettingsDto.GoogleAnalyticsApiSecretField)
+                .WithMessage("The Google Analytics API secret must be 20 to 512 printable characters without spaces.");
         }
     }
 }

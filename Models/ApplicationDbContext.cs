@@ -98,6 +98,7 @@ namespace altinnendata_api.Models
 
             modelBuilder.Entity<ShopSettings>().Property(s => s.MetaCapiToken).HasMaxLength(512);
             modelBuilder.Entity<ShopSettings>().Property(s => s.TikTokEventsToken).HasMaxLength(512);
+            modelBuilder.Entity<ShopSettings>().Property(s => s.GoogleAnalyticsApiSecret).HasMaxLength(512);
 
             modelBuilder.Entity<DeliveryOption>()
                 .Property(o => o.Method)
@@ -149,6 +150,7 @@ namespace altinnendata_api.Models
                 order.Property(o => o.Fbc).HasMaxLength(256);
                 order.Property(o => o.Ttp).HasMaxLength(256);
                 order.Property(o => o.Ttclid).HasMaxLength(1000);
+                order.Property(o => o.GaClientId).HasMaxLength(64);
                 order.Property(o => o.ClientIp).HasMaxLength(45);
                 order.Property(o => o.ClientUserAgent).HasMaxLength(512);
                 order.Property(o => o.EventSourceUrl).HasMaxLength(2048);

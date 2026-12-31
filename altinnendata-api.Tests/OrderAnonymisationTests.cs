@@ -168,6 +168,7 @@ public class OrderAnonymisationTests : TestBase
         order.Fbc = "fb.1.1.abc";
         order.Ttp = "ttp";
         order.Ttclid = "ttclid";
+        order.GaClientId = "1197596843.1673515099";
         order.ClientIp = "203.0.113.7";
         order.ClientUserAgent = "Mozilla/5.0";
         order.EventSourceUrl = "https://www.altinnendata.no/no/shop";
@@ -194,6 +195,7 @@ public class OrderAnonymisationTests : TestBase
         Assert.Null(o.Fbc);
         Assert.Null(o.Ttp);
         Assert.Null(o.Ttclid);
+        Assert.Null(o.GaClientId);
         Assert.Null(o.ClientIp);
         Assert.Null(o.ClientUserAgent);
         Assert.Null(o.EventSourceUrl);
