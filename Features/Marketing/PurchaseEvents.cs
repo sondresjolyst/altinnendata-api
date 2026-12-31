@@ -180,7 +180,7 @@ namespace altinnendata_api.Features.Marketing
         {
             var buildVat = Vat.BuildOf(order);
             var deliveryVat = Vat.DeliveryOf(order);
-            var buildNet = Kroner((int)(order.BuildPriceInOre * 10_000L / (10_000 + order.VatRateBasisPoints)));
+            var buildNet = Kroner(order.BuildPriceInOre - buildVat);
             var parameters = new JsonObject
             {
                 ["transaction_id"] = order.Reference,
