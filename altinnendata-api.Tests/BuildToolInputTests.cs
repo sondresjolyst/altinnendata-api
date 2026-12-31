@@ -120,6 +120,8 @@ public class BuildToolInputTests
 
         var replaced = new BuildToolInput { Images = [new BuildImageRef("z", null)] }.MergeOnto(Current(), ["z", "y"]);
         Assert.Equal(["z", "y"], replaced.ImageIds);
+
+        Assert.Empty(new BuildToolInput { Images = [] }.MergeOnto(Current(), []).ImageIds);
     }
 
     [Fact]
