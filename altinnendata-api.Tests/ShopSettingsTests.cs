@@ -269,17 +269,20 @@ public class ShopSettingsTests : TestBase
     [InlineData("DescriptionEn", 301)]
     public void Validator_RejectsTextLongerThanItsColumn(string field, int length)
     {
-        var text = new string('a', length);
-        var result = new UpdateShopSettingsValidator().Validate(Update(edit: d => d[0] = field switch
+        FluentValidation.Results.ValidationResult WithLength(int n)
         {
-            "LabelNo" => d[0] with { LabelNo = text },
-            "LabelEn" => d[0] with { LabelEn = text },
-            "DescriptionNo" => d[0] with { DescriptionNo = text },
-            _ => d[0] with { DescriptionEn = text }
-        }));
+            var text = new string('a', n);
+            return new UpdateShopSettingsValidator().Validate(Update(edit: d => d[0] = field switch
+            {
+                "LabelNo" => d[0] with { LabelNo = text },
+                "LabelEn" => d[0] with { LabelEn = text },
+                "DescriptionNo" => d[0] with { DescriptionNo = text },
+                _ => d[0] with { DescriptionEn = text }
+            }));
+        }
 
-        Assert.Contains(result.Errors, e => e.PropertyName == $"Delivery[0].{field}");
-        Assert.True(new UpdateShopSettingsValidator().Validate(Update(edit: d => d[0] = d[0] with { LabelNo = new string('a', 80) })).IsValid);
+        Assert.Contains(WithLength(length).Errors, e => e.PropertyName == $"Delivery[0].{field}");
+        Assert.True(WithLength(length - 1).IsValid);
     }
 
     [Theory]
@@ -287,9 +290,12 @@ public class ShopSettingsTests : TestBase
     [InlineData(1001)]
     public void Validator_RejectsADistanceOutsideOneTo1000Km(int km)
     {
-        var result = new UpdateShopSettingsValidator().Validate(Update(edit: d => d[1] = d[1] with { MaxDistanceKm = km }));
+        FluentValidation.Results.ValidationResult WithDistance(int n) =>
+            new UpdateShopSettingsValidator().Validate(Update(edit: d => d[1] = d[1] with { Enabled = true, MaxDistanceKm = n }));
 
-        Assert.Contains(result.Errors, e => e.PropertyName == "Delivery[1].MaxDistanceKm");
+        Assert.Contains(WithDistance(km).Errors, e => e.PropertyName == "Delivery[1].MaxDistanceKm");
+        Assert.True(WithDistance(1).IsValid);
+        Assert.True(WithDistance(1000).IsValid);
     }
 
     [Theory]

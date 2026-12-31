@@ -357,6 +357,25 @@ public class AdminOrdersTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
+    public async Task Capture_AsksVippsForTheWholeTotal_IncludingDelivery()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var (_, orderId) = await SeedAsync(db, editOrder: o =>
+        {
+            o.DeliveryMethod = DeliveryMethod.Shipping;
+            o.DeliveryPriceInOre = 19_900;
+            o.TotalInOre = Total + 19_900;
+        });
+        _vipps.Setup(v => v.CapturePaymentAsync(Reference, Total + 19_900, "capture-" + Reference, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Payment(captured: Total + 19_900));
+
+        var dto = AssertOk(await Capture(db, orderId));
+
+        Assert.Equal("Paid", dto.Status);
+        Assert.Equal(Total + 19_900, (await OrderAsync(db, orderId)).CapturedInOre);
+    }
+
+    [Fact]
     public async Task Capture_Partial_Returns502_AndStaysReserved()
     {
         await using var db = await postgres.NewContextAsync();

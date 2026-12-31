@@ -102,6 +102,13 @@ public class ConsentRouteTests(BadRequestsTests.ApiFactory factory) : IClassFixt
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().GetAsync(path, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await (await SignedInNonAdminAsync()).GetAsync(path, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await (await SignedInAdminAsync()).GetAsync(path, Ct)).StatusCode);
+    }
+
+    private async Task<HttpClient> SignedInAdminAsync()
+    {
+        var config = factory.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
+        return await SignedInAsync(config["Seed:AdminEmail"]!, config["Seed:AdminPassword"]!);
     }
 
     private async Task<HttpClient> SignedInNonAdminAsync()
@@ -116,6 +123,11 @@ public class ConsentRouteTests(BadRequestsTests.ApiFactory factory) : IClassFixt
                     new User { UserName = email, Email = email, EmailConfirmed = true, FirstName = "Reader", LastName = "User" }, password)).Succeeded);
         }
 
+        return await SignedInAsync(email, password);
+    }
+
+    private async Task<HttpClient> SignedInAsync(string email, string password)
+    {
         var client = factory.CreateClient();
         var login = await client.PostAsJsonAsync("/api/auth/login", new { email, password }, Ct);
         login.EnsureSuccessStatusCode();
