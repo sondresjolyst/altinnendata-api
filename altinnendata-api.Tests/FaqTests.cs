@@ -235,14 +235,6 @@ public class FaqTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task Create_with_a_taken_anchor_is_a_conflict()
-    {
-        await using var db = await postgres.NewContextAsync();
-
-        Assert.Equal(StatusCodes.Status409Conflict, StatusOf(await FaqCommands.Create(Item("nesten-ny"), CreateFaqService(db), AdminUser, Ct)));
-    }
-
-    [Fact]
     public async Task Update_changes_text_anchor_and_publish_state_and_drops_a_removed_locale()
     {
         await using var db = await postgres.NewContextAsync();

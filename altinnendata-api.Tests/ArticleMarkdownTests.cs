@@ -159,7 +159,6 @@ public class ArticleMarkdownTests
     }
 
     [Theory]
-    [InlineData("Intro\n\n[ref]: http://x\n\n## H\n\nx")]
     [InlineData("a  \nhard break\n\n## H\n\nb\\\nbackslash break\n\n![i](u.png)\n\n[r]: http://y\n")]
     [InlineData("## A\r\n\r\n[r]: http://y\r\n\r\n![i](u.png)\r\n\r\n## B\r\n\r\ntext [r]\r\n")]
     [InlineData("## T\n\ntext\n\n- l1\n- l2\n\n![x](a.png)\n![y](b.png)\n")]

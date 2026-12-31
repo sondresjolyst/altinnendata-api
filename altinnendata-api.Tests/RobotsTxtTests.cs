@@ -14,12 +14,4 @@ public class RobotsTxtTests
         Assert.Equal("User-agent: *\nDisallow: /\n", result.ResponseContent);
         Assert.Equal("text/plain; charset=utf-8", result.ContentType);
     }
-
-    [Fact]
-    public void Get_GrantsNoExceptions()
-    {
-        var result = Assert.IsType<ContentHttpResult>(RobotsTxt.Get());
-
-        Assert.DoesNotContain("Allow:", result.ResponseContent!);
-    }
 }

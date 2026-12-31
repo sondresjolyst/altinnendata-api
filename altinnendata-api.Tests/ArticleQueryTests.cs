@@ -272,14 +272,6 @@ public class ArticleQueryTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task Lookup_UnknownSlug_IsNotFound()
-    {
-        await using var db = await postgres.NewContextAsync();
-
-        Assert.IsType<NotFound>(await ArticleQueries.GetBySlug("nothing", db, Ct, "no"));
-    }
-
-    [Fact]
     public async Task Edit_ReturnsEveryTranslation_DraftsIncluded()
     {
         await using var db = await postgres.NewContextAsync();

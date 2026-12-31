@@ -10,14 +10,9 @@ public class SlugifyTests
     [InlineData("  Spaced   Out  ", "spaced-out")]
     [InlineData("Audi RS6 / 600hp!", "audi-rs6-600hp")]
     [InlineData("Blåbær Æøå", "blabaer-aeoa")]
+    [InlineData("   ", "")]
     public void Create_ProducesExpectedSlug(string input, string expected)
     {
         Assert.Equal(expected, Slugify.Create(input));
-    }
-
-    [Fact]
-    public void Create_EmptyInput_ReturnsEmpty()
-    {
-        Assert.Equal(string.Empty, Slugify.Create("   "));
     }
 }

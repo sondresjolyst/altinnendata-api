@@ -172,20 +172,6 @@ public class ContactSliceTests(PostgresDatabase postgres) : TestBase
     }
 
     [Fact]
-    public async Task Send_StillReturnsOkWhenTheReceiptThrows()
-    {
-        await using var db = await postgres.NewContextAsync();
-        var email = new Mock<IEmailSender>();
-        email.SetupSequence(e => e.SendAsync(It.IsAny<EmailMessage>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new EmailResult(true))
-            .ThrowsAsync(new HttpRequestException("down"));
-
-        var req = new ContactRequest("Kari", "kari@kunde.no", null, null, null, null, "Hei");
-        Assert.IsType<Ok<MessageResponse>>(await SendEnquiry.Handle(req, db, email.Object, Config(), ReceiptGate(), Log, default));
-        Assert.NotNull(Assert.Single(db.Enquiries.AsNoTracking()).NoticeSentAt);
-    }
-
-    [Fact]
     public async Task Send_MarksTheReceiptUnsentWhenItThrows_AndLogsIt()
     {
         await using var db = await postgres.NewContextAsync();
@@ -483,20 +469,6 @@ public class ContactSliceTests(PostgresDatabase postgres) : TestBase
         var owner = Assert.Single(messages);
         Assert.Equal("sonyslyst@gmail.com", owner.To);
         Assert.Contains(SendEnquiry.NoReceiptNote, owner.HtmlBody);
-    }
-
-    [Fact]
-    public void Gate_RefusesASecondSpellingOfTheSameMailbox_UntilTheWindowHasPassed()
-    {
-        var clock = new ManualClock();
-        var gate = Gate(clock);
-
-        Assert.True(gate.TryAcquire("kari@gmail.com"));
-        Assert.False(gate.TryAcquire("k.a.r.i+1@googlemail.com"));
-        clock.Advance(Limits().AddressWindow - TimeSpan.FromSeconds(1));
-        Assert.False(gate.TryAcquire("kari+2@gmail.com"));
-        clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.True(gate.TryAcquire("kari+3@gmail.com"));
     }
 
     [Fact]

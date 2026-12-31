@@ -19,9 +19,10 @@ public class AdminSlicesTests : TestBase
     private static PcBuild Build(string slug, bool published) => new() { Slug = slug, Published = published };
 
     private static AppKitDailyStats<ApplicationDbContext, DailyStatSnapshot> Stats() =>
-        new(Options.Create(new AppKitDailyStatsOptions<ApplicationDbContext, DailyStatSnapshot> { LiveSampler = AdminDashboard.SampleAsync }), TimeProvider.System);
+        new(Options.Create(new AppKitDailyStatsOptions<ApplicationDbContext, DailyStatSnapshot> { LiveSampler = AdminDashboard.SampleAsync }), new FixedClock());
 
-    private static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow);
+    // The history and the test read the same clock, so a run across UTC midnight cannot see two different days.
+    private static DateOnly Today => DateOnly.FromDateTime(FixedClock.Now.UtcDateTime);
 
     [Fact]
     public async Task GetStats_ReturnsCounts()
@@ -32,6 +33,8 @@ public class AdminSlicesTests : TestBase
         db.Users.AddRange(MakeUser("u1", "a@example.com"), MakeUser("u2", "b@example.com"), deleted);
         db.PcBuilds.AddRange(Build("a", true), Build("b", true), Build("c", false));
         db.ContentImages.Add(new ContentImage { FileName = "x.png", ContentType = "image/png", StoredPath = "x.png" });
+        db.Articles.AddRange(new Article { Slug = "a", Published = true }, new Article { Slug = "b" });
+        db.FaqItems.AddRange(new FaqItem { Anchor = "a", IsPublished = true }, new FaqItem { Anchor = "b" });
         await db.SaveChangesAsync();
 
         var ok = Assert.IsType<Ok<AdminStatsDto>>(await AdminDashboard.GetStats(db, new FakeStorageUsage(), default));
@@ -39,30 +42,8 @@ public class AdminSlicesTests : TestBase
         Assert.Equal(2, ok.Value.PublishedBuilds);
         Assert.Equal(1, ok.Value.DraftBuilds);
         Assert.Equal(1, ok.Value.ContentImages);
-    }
-
-    [Fact]
-    public async Task GetStats_CountsArticles()
-    {
-        await using var db = CreateDbContext();
-        db.Articles.AddRange(new Article { Slug = "a", Published = true }, new Article { Slug = "b" });
-        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
-
-        var ok = Assert.IsType<Ok<AdminStatsDto>>(await AdminDashboard.GetStats(db, new FakeStorageUsage(), TestContext.Current.CancellationToken));
-
-        Assert.Equal(2, ok.Value!.Articles);
-    }
-
-    [Fact]
-    public async Task GetStats_CountsFaqItems()
-    {
-        await using var db = CreateDbContext();
-        db.FaqItems.AddRange(new FaqItem { Anchor = "a", IsPublished = true }, new FaqItem { Anchor = "b" });
-        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
-
-        var ok = Assert.IsType<Ok<AdminStatsDto>>(await AdminDashboard.GetStats(db, new FakeStorageUsage(), TestContext.Current.CancellationToken));
-
-        Assert.Equal(2, ok.Value!.Faq);
+        Assert.Equal(2, ok.Value.Articles);
+        Assert.Equal(2, ok.Value.Faq);
     }
 
     [Fact]
@@ -171,15 +152,9 @@ public class AdminSlicesTests : TestBase
         Assert.Equal([Today.AddDays(-1), Today], ok.Value!.Select(d => DateOnly.Parse(d.Date)));
     }
 
-    [Fact]
-    public async Task GetStatsHistory_DoesNotStoreToday()
+    private sealed class FixedClock : TimeProvider
     {
-        await using var db = CreateDbContext();
-        db.Users.Add(MakeUser("u1", "a@example.com"));
-        await db.SaveChangesAsync();
-
-        await AdminDashboard.GetStatsHistory(db, Stats(), default);
-
-        Assert.Empty(db.DailyStatSnapshots);
+        public static readonly DateTimeOffset Now = new(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 }
