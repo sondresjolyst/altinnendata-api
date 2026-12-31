@@ -29,6 +29,7 @@ namespace altinnendata_api.Features.Contact
         string Email,
         string? Phone,
         string? BudgetNok,
+        string? ReferralSource,
         string? BuildSlug,
         string Locale,
         string Message,

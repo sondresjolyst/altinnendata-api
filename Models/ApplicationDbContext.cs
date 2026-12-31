@@ -211,6 +211,7 @@ namespace altinnendata_api.Models
                 enquiry.Property(e => e.Phone).HasMaxLength(30);
                 enquiry.Property(e => e.UseCase).HasMaxLength(160);
                 enquiry.Property(e => e.BudgetNok).HasMaxLength(20);
+                enquiry.Property(e => e.ReferralSource).HasMaxLength(20);
                 enquiry.Property(e => e.BuildSlug).HasMaxLength(160);
                 enquiry.Property(e => e.BuildTitle).HasMaxLength(200);
                 enquiry.Property(e => e.Locale).HasMaxLength(10);
