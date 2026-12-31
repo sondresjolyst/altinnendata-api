@@ -20,6 +20,9 @@ namespace altinnendata_api.Models
         public string? UseCase { get; set; }
         public string? BudgetNok { get; set; }
 
+        /// <summary>Where the visitor heard about us, as a code the form offers, so labels can change without a migration.</summary>
+        public string? ReferralSource { get; set; }
+
         /// <summary>The build the visitor asked about, copied in so it reads correctly after the build is edited or deleted.</summary>
         public string? BuildSlug { get; set; }
         public string? BuildTitle { get; set; }

@@ -20,12 +20,16 @@ namespace altinnendata_api.Features.Contact
         string? BudgetNok,
         string? BuildSlug,
         string Message,
-        string? Locale = null);
+        string? Locale = null,
+        string? ReferralSource = null);
 
     public class ContactRequestValidator : AbstractValidator<ContactRequest>
     {
         private static readonly string[] AllowedBudgetRanges =
             ["5000-10000", "10000-15000", "15000-25000", "25000+"];
+
+        private static readonly string[] AllowedReferralSources =
+            ["facebook", "instagram", "google", "friends", "other"];
 
         public ContactRequestValidator()
         {
@@ -40,6 +44,7 @@ namespace altinnendata_api.Features.Contact
             RuleFor(x => x.Phone).MaximumLength(30);
             RuleFor(x => x.UseCase).MaximumLength(160);
             RuleFor(x => x.BudgetNok).Must(v => AllowedBudgetRanges.Contains(v)).When(x => x.BudgetNok != null);
+            RuleFor(x => x.ReferralSource).Must(v => AllowedReferralSources.Contains(v)).When(x => x.ReferralSource != null);
             RuleFor(x => x.BuildSlug).MaximumLength(160);
             RuleFor(x => x.Message).NotEmpty().MaximumLength(4000);
             RuleFor(x => x.Locale).MaximumLength(10);
@@ -113,6 +118,7 @@ namespace altinnendata_api.Features.Contact
                 Phone = req.Phone,
                 UseCase = req.UseCase,
                 BudgetNok = req.BudgetNok,
+                ReferralSource = req.ReferralSource,
                 BuildSlug = req.BuildSlug,
                 BuildTitle = build == null ? null : BuildMapping.PickTranslation(build, Locales.Default)?.Title,
                 Locale = Locales.Normalize(req.Locale),

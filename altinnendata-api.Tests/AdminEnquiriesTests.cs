@@ -156,6 +156,19 @@ public class AdminEnquiriesTests(PostgresDatabase postgres)
     }
 
     [Fact]
+    public async Task Get_ShowsWhereTheVisitorHeardAboutUs()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var enquiry = await AddEnquiryAsync(db);
+        enquiry.ReferralSource = "friends";
+        await db.SaveChangesAsync(Ct);
+
+        var dto = Assert.IsType<Ok<EnquiryDto>>(await AdminEnquiries.Get(enquiry.Id, db, Ct)).Value!;
+
+        Assert.Equal("friends", dto.ReferralSource);
+    }
+
+    [Fact]
     public async Task Get_Returns404ForAnUnknownId()
     {
         await using var db = await postgres.NewContextAsync();

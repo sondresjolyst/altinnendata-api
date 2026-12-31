@@ -47,7 +47,7 @@ namespace altinnendata_api.Features.Contact
             var (owner, removed) = EffectiveOwner(row);
             var e = row.Enquiry;
             return new EnquiryDto(e.Id, e.CreatedAt, e.Name, e.BuildTitle, e.UseCase, e.Status, owner, removed,
-                e.Email, e.Phone, e.BudgetNok, e.BuildSlug, e.Locale, e.Message, e.ReceiptSent, e.NoticeSentAt, e.UpdatedAt);
+                e.Email, e.Phone, e.BudgetNok, e.ReferralSource, e.BuildSlug, e.Locale, e.Message, e.ReceiptSent, e.NoticeSentAt, e.UpdatedAt);
         }
 
         private static async Task<EnquiryDto?> LoadAsync(ApplicationDbContext db, int id, CancellationToken ct)

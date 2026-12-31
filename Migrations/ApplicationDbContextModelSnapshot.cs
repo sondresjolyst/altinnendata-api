@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261231150505_AddGoogleAnalyticsPurchaseEvents";
+    public override string LastMigrationId => "20261231192823_AddEnquiryReferralSource";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1405,6 +1405,10 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("ReceiptSent")
                     .HasColumnType("boolean");
+
+                b.Property<string>("ReferralSource")
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)");
 
                 b.Property<string>("Status")
                     .IsRequired()

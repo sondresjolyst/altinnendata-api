@@ -1,6 +1,13 @@
+using System.Net;
+using System.Net.Http.Json;
+using FluentValidation;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -66,7 +73,7 @@ public class ContactSliceTests(PostgresDatabase postgres) : TestBase
         await db.SaveChangesAsync();
         var email = Sender();
 
-        var req = new ContactRequest("Ola", " ola@kunde.no ", "12345678", "gaming", "25000+", "lenovo-rtx-3060-3700x-2", "Er den ledig?", "en");
+        var req = new ContactRequest("Ola", " ola@kunde.no ", "12345678", "gaming", "25000+", "lenovo-rtx-3060-3700x-2", "Er den ledig?", "en", "instagram");
         var ok = Assert.IsType<Ok<MessageResponse>>(await SendEnquiry.Handle(req, db, email.Object, Config(), ReceiptGate(), Log, default));
         Assert.Equal("Thanks. We will be in touch.", ok.Value!.Message);
 
@@ -76,6 +83,7 @@ public class ContactSliceTests(PostgresDatabase postgres) : TestBase
         Assert.Equal("12345678", saved.Phone);
         Assert.Equal("gaming", saved.UseCase);
         Assert.Equal("25000+", saved.BudgetNok);
+        Assert.Equal("instagram", saved.ReferralSource);
         Assert.Equal("lenovo-rtx-3060-3700x-2", saved.BuildSlug);
         Assert.Equal("Lenovo RTX 3060 / 3700X", saved.BuildTitle);
         Assert.Equal("en", saved.Locale);
@@ -83,6 +91,38 @@ public class ContactSliceTests(PostgresDatabase postgres) : TestBase
         Assert.Equal(EnquiryStatus.New, saved.Status);
         Assert.NotNull(saved.NoticeSentAt);
         Assert.True(saved.ReceiptSent);
+    }
+
+    [Fact]
+    public async Task Http_RefusesAnUnknownReferralSource_AndStillTakesAnEnquiryWithout()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var email = Sender();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddDbContext<ApplicationDbContext>(o => o.UseNpgsql(db.Database.GetConnectionString()));
+        builder.Services.AddSingleton(email.Object);
+        builder.Services.AddAppKitEmailReceiptGate(SendEnquiry.ReceiptLimits);
+        builder.Services.AddValidatorsFromAssemblyContaining<Program>();
+        await using var app = builder.Build();
+        new SendEnquiry.Endpoint().Map(app);
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        var client = app.GetTestClient();
+
+        var refused = await client.PostAsJsonAsync("/api/contact",
+            new { name = "Ola", email = "ola@kunde.no", message = "Hei", referralSource = "tiktok" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        var problem = await refused.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Http.HttpValidationProblemDetails>(TestContext.Current.CancellationToken);
+        Assert.Equal(["ReferralSource"], problem!.Errors.Keys);
+        Assert.Empty(db.Enquiries.AsNoTracking());
+        email.Verify(e => e.SendAsync(It.IsAny<EmailMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        var taken = await client.PostAsJsonAsync("/api/contact",
+            new { name = "Ola", email = "ola@kunde.no", message = "Hei" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, taken.StatusCode);
+        Assert.Null(Assert.Single(db.Enquiries.AsNoTracking()).ReferralSource);
     }
 
     [Fact]
