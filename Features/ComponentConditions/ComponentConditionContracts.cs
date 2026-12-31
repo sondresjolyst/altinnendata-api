@@ -1,5 +1,6 @@
 using FluentValidation;
 using altinnendata_api.Constants;
+using altinnendata_api.Features.Components;
 
 namespace altinnendata_api.Features.ComponentConditions
 {
@@ -29,12 +30,13 @@ namespace altinnendata_api.Features.ComponentConditions
                 .Matches("^[a-z0-9-]+$").WithMessage("Key may only contain lower-case letters, digits and hyphens.");
 
             RuleFor(x => x.Translations)
+                .Cascade(CascadeMode.Stop)
+                .NotNull()
+                .Must(list => list.All(t => t != null)).WithMessage("A translation may not be empty.")
                 .Must(list => list.Any(t => string.Equals(t.Locale, Locales.Default, StringComparison.OrdinalIgnoreCase)))
-                .WithMessage($"A name for the default locale ({Locales.Default}) is required.");
-
-            RuleFor(x => x.Translations)
+                .WithMessage($"A name for the default locale ({Locales.Default}) is required.")
                 .Must(list => list.Select(t => t.Locale?.ToLowerInvariant()).Distinct().Count() == list.Count)
-                .WithMessage("Each locale may only appear once.");
+                .WithMessage(PartTranslationRules.DuplicateLocaleMessage);
 
             RuleForEach(x => x.Translations).ChildRules(t =>
             {

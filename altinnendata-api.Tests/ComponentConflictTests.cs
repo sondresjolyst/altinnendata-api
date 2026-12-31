@@ -40,23 +40,51 @@ public class ComponentConflictTests(PostgresDatabase postgres)
     {
         var result = new CategoryValidator().Validate(Category("cooler", [new("no", "Kjøler"), new("NO", "Kjøler 2")]));
 
-        Assert.Contains(result.Errors, e => e.ErrorMessage == "Each locale may only appear once.");
+        Assert.Contains(result.Errors, e => e.ErrorMessage == PartTranslationRules.DuplicateLocaleMessage);
+    }
+
+    [Fact]
+    public void Category_translation_without_a_locale_is_refused()
+    {
+        var result = new CategoryValidator().Validate(Category("cooler", [new("no", "Kjøler"), new(null!, "Cooler")]));
+
+        Assert.Contains("Translations[1].Locale", result.ToDictionary().Keys);
+    }
+
+    [Fact]
+    public void Condition_translation_without_a_locale_is_refused()
+    {
+        var result = new ComponentConditionValidator().Validate(new ComponentConditionInput
+        {
+            Key = "brukt",
+            Translations = [new("no", "Brukt"), new(null!, "Used")]
+        });
+
+        Assert.Contains("Translations[1].Locale", result.ToDictionary().Keys);
     }
 
     [Theory]
-    [InlineData("category")]
-    [InlineData("condition")]
-    public void Translation_without_a_locale_is_refused(string kind)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Category_with_no_translation_list_or_an_empty_entry_is_refused(bool noList)
     {
-        var result = kind == "category"
-            ? new CategoryValidator().Validate(Category("cooler", [new("no", "Kjøler"), new(null!, "Cooler")]))
-            : new ComponentConditionValidator().Validate(new ComponentConditionInput
-            {
-                Key = "brukt",
-                Translations = [new("no", "Brukt"), new(null!, "Used")]
-            });
+        var result = new CategoryValidator().Validate(new CategoryInput { Key = "cooler", Translations = noList ? null! : [null!] });
 
-        Assert.Contains("Translations[1].Locale", result.ToDictionary().Keys);
+        Assert.Contains("Translations", result.ToDictionary().Keys);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Condition_with_no_translation_list_or_an_empty_entry_is_refused(bool noList)
+    {
+        var result = new ComponentConditionValidator().Validate(new ComponentConditionInput
+        {
+            Key = "brukt",
+            Translations = noList ? null! : [null!]
+        });
+
+        Assert.Contains("Translations", result.ToDictionary().Keys);
     }
 
     [Fact]
