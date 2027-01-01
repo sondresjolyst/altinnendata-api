@@ -259,6 +259,27 @@ public class ComponentConflictTests(PostgresDatabase postgres)
     }
 
     [Fact]
+    public async Task Manufacturer_create_in_the_c_locale_finds_the_one_that_differs_only_in_the_case_of_æøå()
+    {
+        await using var db = await postgres.NewContextAsync(cLocale: true);
+        var id = await NewManufacturerAsync(db, "Ærlig Øst");
+
+        var (manufacturer, existing) = await Manufacturers.CreateCoreAsync("ærlig øst", db, Ct);
+
+        Assert.Equal((id, true), (manufacturer.Id, existing));
+    }
+
+    [Fact]
+    public async Task Manufacturer_rename_in_the_c_locale_to_a_name_another_has_in_the_case_of_æøå_returns_409()
+    {
+        await using var db = await postgres.NewContextAsync(cLocale: true);
+        await NewManufacturerAsync(db, "Ærlig Øst");
+        var id = await NewManufacturerAsync(db, "Arctic");
+
+        Assert.Equal(StatusCodes.Status409Conflict, Status(await Manufacturers.Rename(id, new ManufacturerInput("ÆRLIG ØST"), db, Ct)));
+    }
+
+    [Fact]
     public async Task Migration_names_the_manufacturers_that_differ_only_by_case()
     {
         await using var db = await postgres.NewContextAsync(PreviousMigration);
