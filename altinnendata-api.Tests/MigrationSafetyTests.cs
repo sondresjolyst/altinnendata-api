@@ -69,7 +69,10 @@ public class MigrationSafetyTests
         // release catches a failed rendition write and serves a stand-in rendition or the original.
         "20270101110638_UniqueContentImageVariantWidth",
         // Replaces the part name index under its old name, which the previous release maps to its duplicate answer.
-        "20270101122748_PartNameIgnoresCase"
+        "20270101122748_PartNameIgnoresCase",
+        // Replaces the manufacturer name index under its old name. The release before it, with the pg_c_utf8 check from
+        // the previous PR, finds the existing manufacturer before the index refuses an insert.
+        "20270101173719_ManufacturerNameUnicodeFold"
     ];
 
     private static IReadOnlyList<(string Id, Migration Migration)> Migrations() =>
