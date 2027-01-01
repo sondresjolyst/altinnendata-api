@@ -770,9 +770,12 @@ public class PaymentLinkTests : TestBase
 
     // Polling.
 
-    private async Task<int> CloseExpiredAsync(ApplicationDbContext existing, DateTime now)
+    /// <summary>Closes the expired links, with <paramref name="afterRead"/> run right after the expired links were read.</summary>
+    private async Task<int> CloseExpiredAsync(ApplicationDbContext existing, DateTime now, Func<Task>? afterRead = null)
     {
-        await using var db = postgres.NewContextOn(existing);
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(existing.Database.GetConnectionString());
+        if (afterRead != null) options.AddInterceptors(new AfterFirstQuery(afterRead));
+        await using var db = new ApplicationDbContext(options.Options);
         var handler = new ShopWebhookHandler(db, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance);
         return await new ShopPaymentPolling(db, _vipps.Object, handler, _notifier.Object, NullLogger<ShopPaymentPolling>.Instance)
             .CloseExpiredLinksAsync(now, Ct);
@@ -820,6 +823,57 @@ public class PaymentLinkTests : TestBase
         Assert.Null(PaymentLink.BlockedReasonOf(order, true));
         Assert.Equal(orderId, (await BuildAsync(db, buildId)).HeldByOrderId);
         AssertProblem(await GetAsync(db, token), StatusCodes.Status404NotFound, "paymentLinkInvalid");
+    }
+
+    [Fact]
+    public async Task Polling_TwoInstancesClosingTheSameLinkAtOnce_TellTheOwnerOnce()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var (_, orderId) = await SeedLostAsync(db);
+        await SendAsync(db, orderId);
+        var expiresAt = (await OrderAsync(db, orderId)).PaymentLinkExpiresAt!.Value;
+        var closedByOther = 0;
+
+        var closed = await CloseExpiredAsync(db, expiresAt, async () => closedByOther = await CloseExpiredAsync(db, expiresAt));
+
+        Assert.Equal((1, 0), (closedByOther, closed));
+        _notifier.Verify(n => n.PaymentLinkExpiredAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Null((await OrderAsync(db, orderId)).PaymentLinkTokenHash);
+    }
+
+    [Fact]
+    public async Task Polling_LeavesTheLink_WhenTheAdminSendsANewOneWhileItCloses()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var (_, orderId) = await SeedLostAsync(db);
+        await SendAsync(db, orderId);
+        var expiresAt = (await OrderAsync(db, orderId)).PaymentLinkExpiresAt!.Value;
+        string? newToken = null;
+
+        var closed = await CloseExpiredAsync(db, expiresAt, async () => newToken = await SendAsync(db, orderId));
+
+        Assert.Equal(0, closed);
+        var order = await OrderAsync(db, orderId);
+        Assert.Equal(PaymentLink.HashOf(newToken!), order.PaymentLinkTokenHash);
+        Assert.True(order.PaymentLinkExpiresAt > expiresAt);
+        _notifier.Verify(n => n.PaymentLinkExpiredAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Polling_LeavesTheLink_WhenTheBuyerStartsAPaymentWhileItCloses()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var (_, orderId) = await SeedLostAsync(db);
+        var token = await SendAsync(db, orderId);
+        var expiresAt = (await OrderAsync(db, orderId)).PaymentLinkExpiresAt!.Value;
+
+        var closed = await CloseExpiredAsync(db, expiresAt, async () => Assert.IsType<Ok<CheckoutResponse>>(await PayAsync(db, token)));
+
+        Assert.Equal(0, closed);
+        var order = await OrderAsync(db, orderId);
+        Assert.Equal(OrderStatus.Pending, order.Status);
+        Assert.NotNull(order.PaymentLinkTokenHash);
+        _notifier.Verify(n => n.PaymentLinkExpiredAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

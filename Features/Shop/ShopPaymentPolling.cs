@@ -74,9 +74,8 @@ namespace altinnendata_api.Features.Shop
         /// </summary>
         public async Task<int> CloseExpiredLinksAsync(DateTime now, CancellationToken ct)
         {
-            var ids = await db.Orders.AsNoTracking()
-                .Where(o => o.PaymentLinkTokenHash != null && o.PaymentLinkUsedAt == null && o.PaymentLinkExpiresAt <= now
-                    && (o.Status == OrderStatus.Failed || o.Status == OrderStatus.Cancelled))
+            var ids = await ExpiredLinks(now)
+                .AsNoTracking()
                 .OrderBy(o => o.Id)
                 .Select(o => o.Id)
                 .Take(BatchSize)
@@ -85,23 +84,25 @@ namespace altinnendata_api.Features.Shop
             var closed = 0;
             foreach (var id in ids)
             {
-                db.ChangeTracker.Clear();
-                var order = await db.Orders.FirstAsync(o => o.Id == id, ct);
-                order.PaymentLinkTokenHash = null;
-                order.UpdatedAt = DateTime.UtcNow;
+                int changed;
                 try
                 {
-                    await db.SaveChangesAsync(ct);
+                    // The owner gets one email even when two instances close the link at the same time. A payment the
+                    // buyer started or a new link the admin sent meanwhile keeps the link open.
+                    changed = await ExpiredLinks(now)
+                        .Where(o => o.Id == id)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(o => o.PaymentLinkTokenHash, (string?)null)
+                            .SetProperty(o => o.UpdatedAt, DateTime.UtcNow), ct);
                 }
-                catch (Exception ex) when (DatabaseAbort.IsConflictOrAbort(ex))
+                catch (Exception ex) when (DatabaseAbort.Is(ex))
                 {
-                    // The buyer started a payment or the admin sent a new link meanwhile, or Postgres aborted the save.
-                    // The next run looks again.
-                    if (DatabaseAbort.Is(ex))
-                        log.LogWarning(ex, "Payment polling: the database aborted closing the payment link of order {OrderId}, it is tried again next run", id);
+                    log.LogWarning(ex, "Payment polling: the database aborted closing the payment link of order {OrderId}, it is tried again next run", id);
                     continue;
                 }
+                if (changed != 1) continue;
                 closed++;
+                var order = await db.Orders.AsNoTracking().FirstAsync(o => o.Id == id, ct);
                 if (!await PaymentLink.HoldsBuildAsync(db, order, ct)) continue;
 
                 log.LogWarning("Payment polling: the payment link of order {OrderId} ran out unpaid, the build stays held for the owner to sort out", id);
@@ -117,6 +118,10 @@ namespace altinnendata_api.Features.Shop
             db.ChangeTracker.Clear();
             return closed;
         }
+
+        private IQueryable<Order> ExpiredLinks(DateTime now) =>
+            db.Orders.Where(o => o.PaymentLinkTokenHash != null && o.PaymentLinkUsedAt == null && o.PaymentLinkExpiresAt <= now
+                && (o.Status == OrderStatus.Failed || o.Status == OrderStatus.Cancelled));
 
         /// <summary>Reads one order's payment and applies it. Returns false when Vipps could not be reached.</summary>
         private async Task<bool> CheckAsync(int orderId, CancellationToken ct)
