@@ -115,6 +115,7 @@ namespace altinnendata_api.Features.Shop
                     log.LogError(ex, "Payment polling: the email about the expired payment link of order {OrderId} failed", id);
                 }
             }
+            db.ChangeTracker.Clear();
             return closed;
         }
 
