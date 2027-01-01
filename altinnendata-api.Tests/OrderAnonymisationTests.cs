@@ -33,6 +33,7 @@ public class OrderAnonymisationTests : TestBase
     {
         var order = OrderRetentionTests.NewOrder(status, createdAt);
         order.CapturedAt = capturedAt;
+        order.UpdatedAt = capturedAt ?? createdAt;
         order.StreetAddress = "Gata 1";
         order.PostalCode = "0150";
         order.City = "Oslo";
