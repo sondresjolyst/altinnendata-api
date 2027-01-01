@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 using altinnendata_api.Features.ComponentConditions;
 using altinnendata_api.Features.Components;
 using altinnendata_api.Models;
@@ -259,6 +260,19 @@ public class ComponentConflictTests(PostgresDatabase postgres)
     }
 
     [Fact]
+    public async Task Database_in_the_c_locale_refuses_a_manufacturer_name_that_differs_only_in_the_case_of_æøå()
+    {
+        await using var db = await postgres.NewContextAsync(cLocale: true);
+        db.ComponentManufacturers.Add(new ComponentManufacturer { Name = "Ærlig Øst" });
+        await db.SaveChangesAsync(Ct);
+        db.ComponentManufacturers.Add(new ComponentManufacturer { Name = "ærlig øst" });
+
+        var refused = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(Ct));
+
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, Assert.IsType<PostgresException>(refused.InnerException).SqlState);
+    }
+
+    [Fact]
     public async Task Manufacturer_create_in_the_c_locale_finds_the_one_that_differs_only_in_the_case_of_æøå()
     {
         await using var db = await postgres.NewContextAsync(cLocale: true);
@@ -277,6 +291,38 @@ public class ComponentConflictTests(PostgresDatabase postgres)
         var id = await NewManufacturerAsync(db, "Arctic");
 
         Assert.Equal(StatusCodes.Status409Conflict, Status(await Manufacturers.Rename(id, new ManufacturerInput("ÆRLIG ØST"), db, Ct)));
+    }
+
+    [Fact]
+    public async Task Manufacturer_create_in_the_c_locale_racing_a_create_that_differs_only_in_the_case_of_æøå_answers_with_the_other()
+    {
+        await using var db = await postgres.NewContextAsync(cLocale: true);
+        var otherId = 0;
+        await using var creating = With(db, new AfterFirstQuery(async () =>
+        {
+            await using var other = postgres.NewContextOn(db);
+            otherId = await NewManufacturerAsync(other, "ÆRLIG ØST");
+        }));
+
+        // A lowercase name, so a plain ToLower lookup would miss the other: it lowers the name in .NET, but the stored
+        // ÆRLIG ØST in the C locale, which leaves Æ and Ø.
+        var (manufacturer, existing) = await Manufacturers.CreateCoreAsync("ærlig øst", creating, Ct);
+
+        Assert.Equal((otherId, true), (manufacturer.Id, existing));
+        Assert.Equal(1, await db.ComponentManufacturers.CountAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Migration_to_the_unicode_folded_index_names_the_manufacturers_that_differ_only_in_the_case_of_æøå()
+    {
+        await using var db = await postgres.NewContextAsync("20270101122748_PartNameIgnoresCase", cLocale: true);
+        await db.Database.ExecuteSqlRawAsync(
+            """INSERT INTO "ComponentManufacturers" ("Name", "CreatedAt") VALUES ('Ærlig Øst', now()), ('ærlig øst', now()), ('Arctic', now())""", Ct);
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(Ct));
+
+        Assert.Contains("Ærlig Øst, ærlig øst", refused.MessageText);
+        Assert.DoesNotContain("Arctic", refused.MessageText);
     }
 
     [Fact]
