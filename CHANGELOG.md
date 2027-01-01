@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.30.4](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.3...v1.30.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **components:** compare manufacturer names with pg_c_utf8 case folding ([#300](https://github.com/sondresjolyst/altinnendata-api/issues/300)) ([9c5a28f](https://github.com/sondresjolyst/altinnendata-api/commit/9c5a28f73b8e46138884e6218692a957ab93e326)), closes [#296](https://github.com/sondresjolyst/altinnendata-api/issues/296)
+* **parts:** make the part name index ignore case and missing manufacturers ([#295](https://github.com/sondresjolyst/altinnendata-api/issues/295)) ([4cf8113](https://github.com/sondresjolyst/altinnendata-api/commit/4cf811385ca91de31bc328ef07bcd76bbc3f4ca8)), closes [#263](https://github.com/sondresjolyst/altinnendata-api/issues/263) [#296](https://github.com/sondresjolyst/altinnendata-api/issues/296)
+
 ## [1.30.3](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.2...v1.30.3) (2027-01-01)
 
 
