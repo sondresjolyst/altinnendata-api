@@ -501,9 +501,9 @@ namespace altinnendata_api.Models
             // A manufacturer name is unique in any case. EF Core cannot model an index on lower("Name"), so the
             // ManufacturerNameIgnoresCase migration creates it in SQL.
 
-            modelBuilder.Entity<ComponentPart>()
-                .HasIndex(p => new { p.CategoryId, p.ManufacturerId, p.Name })
-                .IsUnique();
+            // A part name is unique per category and manufacturer in any case, also among parts with no manufacturer.
+            // EF Core cannot model that index, so the PartNameIgnoresCase migration creates it in SQL.
+            // IX_ComponentParts_CategoryId comes from EF Core's foreign key convention, as the model has no other index on it.
 
             modelBuilder.Entity<ComponentPart>()
                 .HasOne(p => p.Category)

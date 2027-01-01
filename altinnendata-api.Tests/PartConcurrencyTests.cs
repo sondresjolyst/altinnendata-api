@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 using altinnendata_api.Features.Components;
 using altinnendata_api.Features.Mcp;
 using altinnendata_api.Models;
@@ -136,15 +137,14 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
     public async Task Update_racing_another_request_to_the_same_name_returns_409()
     {
         await using var db = await postgres.NewContextAsync();
-        var input = new PartInput { CategoryId = await NewCategoryAsync(db), ManufacturerId = await NewManufacturerAsync(db), Name = "Freezer" };
+        var input = new PartInput { CategoryId = await NewCategoryAsync(db), Name = "Freezer" };
         var part = await NewPartAsync(db, input);
-        var renamed = new PartInput { CategoryId = input.CategoryId, ManufacturerId = input.ManufacturerId, Name = "Pop Air" };
-        // The duplicate check is the only query with lower(). The part has a manufacturer, since the unique index
-        // treats every missing one as different.
+        var renamed = new PartInput { CategoryId = input.CategoryId, Name = "Pop Air" };
+        // The duplicate check is the only query with lower().
         await using var updating = With(db, new AfterQueryContaining("lower(", async () =>
         {
             await using var other = postgres.NewContextOn(db);
-            await NewPartAsync(other, renamed);
+            await NewPartAsync(other, new PartInput { CategoryId = input.CategoryId, Name = "pop air" });
         }));
 
         Assert.Equal(StatusCodes.Status409Conflict, Status(await Parts.Update(part.Id, renamed, updating, Ct)));
@@ -313,15 +313,15 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
 
     /// <summary>
     /// A context that creates the same part from another request right after its duplicate check, so its own insert
-    /// hits the unique index. The part has a manufacturer, since the index treats every missing one as different.
+    /// hits the unique index.
     /// </summary>
     private async Task<(ApplicationDbContext Racing, PartInput Input, Func<Task<int>> OtherId)> RacedCreateAsync(ApplicationDbContext db)
     {
-        var input = new PartInput { CategoryId = await NewCategoryAsync(db), ManufacturerId = await NewManufacturerAsync(db), Name = "Pop Air" };
+        var input = new PartInput { CategoryId = await NewCategoryAsync(db), Name = "Pop Air" };
         var racing = With(db, new AfterQueryContaining("lower(", async () =>
         {
             await using var other = postgres.NewContextOn(db);
-            await NewPartAsync(other, input);
+            await NewPartAsync(other, new PartInput { CategoryId = input.CategoryId, Name = "pop air" });
         }));
         return (racing, input, () => db.ComponentParts.Select(p => p.Id).SingleAsync(Ct));
     }
@@ -346,5 +346,83 @@ public class PartConcurrencyTests(PostgresDatabase postgres)
         var result = await Parts.CreateCoreAsync(input, racing, Ct);
 
         Assert.Equal(new PartCreateResult(PartCreateStatus.Duplicate, await otherId()), result);
+    }
+
+    private static async Task<DbUpdateException?> SaveBothAsync(ApplicationDbContext db, ComponentPart first, ComponentPart second)
+    {
+        db.ComponentParts.Add(first);
+        await db.SaveChangesAsync(Ct);
+        db.ComponentParts.Add(second);
+        return await Record.ExceptionAsync(() => db.SaveChangesAsync(Ct)) as DbUpdateException;
+    }
+
+    [Theory]
+    [InlineData("Pop Air")]
+    [InlineData("pop air")]
+    public async Task Database_refuses_a_second_part_with_no_manufacturer_and_the_same_name_in_any_case(string secondName)
+    {
+        await using var db = await postgres.NewContextAsync();
+        var categoryId = await NewCategoryAsync(db);
+
+        var refused = await SaveBothAsync(db,
+            new ComponentPart { CategoryId = categoryId, Name = "Pop Air" },
+            new ComponentPart { CategoryId = categoryId, Name = secondName });
+
+        var postgresError = Assert.IsType<PostgresException>(refused?.InnerException);
+        Assert.Equal((PostgresErrorCodes.UniqueViolation, "IX_ComponentParts_CategoryId_ManufacturerId_Name"), (postgresError.SqlState, postgresError.ConstraintName));
+    }
+
+    [Fact]
+    public async Task Database_in_the_c_locale_refuses_a_name_that_differs_only_in_the_case_of_æøå()
+    {
+        await using var db = await postgres.NewContextAsync(cLocale: true);
+        var categoryId = await NewCategoryAsync(db);
+
+        var refused = await SaveBothAsync(db,
+            new ComponentPart { CategoryId = categoryId, Name = "Ærlig Vifte" },
+            new ComponentPart { CategoryId = categoryId, Name = "ærlig vifte" });
+
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, Assert.IsType<PostgresException>(refused?.InnerException).SqlState);
+    }
+
+    [Fact]
+    public async Task Create_core_in_the_c_locale_of_a_name_that_differs_only_in_the_case_of_æøå_answers_with_the_existing_part()
+    {
+        await using var db = await postgres.NewContextAsync(cLocale: true);
+        var categoryId = await NewCategoryAsync(db);
+        var existing = await NewPartAsync(db, new PartInput { CategoryId = categoryId, Name = "Ærlig Vifte" });
+
+        var result = await Parts.CreateCoreAsync(new PartInput { CategoryId = categoryId, Name = "ærlig vifte" }, db, Ct);
+
+        Assert.Equal(new PartCreateResult(PartCreateStatus.Duplicate, existing.Id), result);
+    }
+
+    [Fact]
+    public async Task Database_allows_the_same_name_under_another_manufacturer()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var categoryId = await NewCategoryAsync(db);
+        var manufacturerId = await NewManufacturerAsync(db);
+
+        Assert.Null(await SaveBothAsync(db,
+            new ComponentPart { CategoryId = categoryId, Name = "Pop Air" },
+            new ComponentPart { CategoryId = categoryId, ManufacturerId = manufacturerId, Name = "pop air" }));
+    }
+
+    [Fact]
+    public async Task Migration_to_the_case_blind_part_index_stops_on_existing_duplicates_and_names_them()
+    {
+        await using var db = await postgres.NewContextAsync("20270101110638_UniqueContentImageVariantWidth", cLocale: true);
+        var categoryId = await NewCategoryAsync(db);
+        db.ComponentParts.AddRange(
+            new ComponentPart { CategoryId = categoryId, Name = "Ærlig Vifte" },
+            new ComponentPart { CategoryId = categoryId, Name = "ærlig vifte" });
+        await db.SaveChangesAsync(Ct);
+        var ids = await db.ComponentParts.OrderBy(p => p.Id).Select(p => p.Id).ToListAsync(Ct);
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(Ct));
+
+        Assert.Contains($"parts {ids[0]}, {ids[1]}", refused.MessageText);
+        Assert.Equal(2, await db.ComponentParts.CountAsync(Ct));
     }
 }

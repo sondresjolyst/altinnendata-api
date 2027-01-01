@@ -60,13 +60,16 @@ public class MigrationSafetyTests
 
     // The previous release runs on the migrated schema in two cases: it keeps serving during a rolling update until
     // the new instance is ready, and a helm rollback starts the previous image without undoing the migrations. A
-    // change this test rejects needs an expand and contract across two releases. A migration listed here must be the
-    // contract or backfill step of one.
+    // change this test rejects needs an expand and contract across two releases. A migration listed here is the
+    // contract or backfill step of one, or a change checked by hand to keep the previous release working. The reason
+    // stands above each entry.
     private static readonly HashSet<string> ContractSteps =
     [
         // Deletes repeated renditions and swaps the image index for a unique one led by the same column. The previous
         // release catches a failed rendition write and serves a stand-in rendition or the original.
-        "20270101110638_UniqueContentImageVariantWidth"
+        "20270101110638_UniqueContentImageVariantWidth",
+        // Replaces the part name index under its old name, which the previous release maps to its duplicate answer.
+        "20270101122748_PartNameIgnoresCase"
     ];
 
     private static IReadOnlyList<(string Id, Migration Migration)> Migrations() =>

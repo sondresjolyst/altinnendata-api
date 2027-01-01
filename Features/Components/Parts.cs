@@ -37,6 +37,7 @@ namespace altinnendata_api.Features.Components
 
         private const int MaxSaveAttempts = 3;
         private const string PartNameIndex = "IX_ComponentParts_CategoryId_ManufacturerId_Name";
+        private const string NameFoldingCollation = "pg_c_utf8";
         private const string CategoryForeignKey = "FK_ComponentParts_ComponentCategories_CategoryId";
         private const string ManufacturerForeignKey = "FK_ComponentParts_ComponentManufacturers_ManufacturerId";
 
@@ -179,11 +180,17 @@ namespace altinnendata_api.Features.Components
             return null;
         }
 
-        private static Task<int?> DuplicateIdAsync(PartInput body, string name, int? exceptId, ApplicationDbContext db, CancellationToken ct) =>
-            db.ComponentParts
-                .Where(p => p.Id != exceptId && p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId && p.Name.ToLower() == name.ToLower())
-                .Select(p => (int?)p.Id)
-                .FirstOrDefaultAsync(ct);
+        private static Task<int?> DuplicateIdAsync(PartInput body, string name, int? exceptId, ApplicationDbContext db, CancellationToken ct)
+        {
+            var sameParent = db.ComponentParts
+                .Where(p => p.Id != exceptId && p.CategoryId == body.CategoryId && p.ManufacturerId == body.ManufacturerId);
+            // The database uses the C locale, whose lower() leaves Æ, Ø and Å alone, so names are folded with pg_c_utf8
+            // like the unique index folds them.
+            var sameName = db.Database.IsRelational()
+                ? sameParent.Where(p => EF.Functions.Collate(p.Name, NameFoldingCollation).ToLower() == EF.Functions.Collate(name, NameFoldingCollation).ToLower())
+                : sameParent.Where(p => p.Name.ToLower() == name.ToLower());
+            return sameName.Select(p => (int?)p.Id).FirstOrDefaultAsync(ct);
+        }
 
         /// <summary>
         /// The check a constraint refused after <see cref="CheckAsync"/> passed, because another request created the
