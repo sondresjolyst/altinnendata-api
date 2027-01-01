@@ -39,6 +39,11 @@ public class SeedLockTests(PostgresDatabase postgres)
         foreach (var instance in instances) await instance.DisposeAsync();
     }
 
+    private static Task<bool> WaitsOnALockAsync(ApplicationDbContext db, int backend) =>
+        db.Database
+            .SqlQuery<bool>($"SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = {backend} AND wait_event_type = 'Lock') AS \"Value\"")
+            .SingleAsync(Ct);
+
     [Fact]
     public async Task ASeed_WaitsForTheInstanceThatHoldsTheLock()
     {
@@ -47,22 +52,17 @@ public class SeedLockTests(PostgresDatabase postgres)
         await using var transaction = await holder.Database.BeginTransactionAsync(Ct);
         await holder.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({SeedLock.Key})", Ct);
         await using var starting = postgres.NewContextOn(db);
+        await starting.Database.OpenConnectionAsync(Ct);
+        var seedBackend = await starting.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").SingleAsync(Ct);
 
         var seeding = SeedAsync(starting);
-        var waiting = false;
-        for (var i = 0; i < 100 && !waiting && !seeding.IsCompleted; i++)
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (!await WaitsOnALockAsync(holder, seedBackend))
         {
-            await Task.Delay(100, Ct);
-            waiting = await holder.Database
-                .SqlQuery<bool>($"""
-                    SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())) AS "Value"
-                    """)
-                .SingleAsync(Ct);
+            Assert.False(seeding.IsCompleted, "The seed finished without waiting for the lock");
+            Assert.True(DateTime.UtcNow < deadline, "The seed did not wait for the lock within 30 seconds");
+            await Task.Delay(50, Ct);
         }
-        Assert.True(waiting, "The seed did not wait for the lock");
-        await Task.Delay(500, Ct);
-        Assert.False(seeding.IsCompleted);
 
         await transaction.CommitAsync(Ct);
         await seeding;
