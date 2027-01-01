@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270101110638_UniqueContentImageVariantWidth";
+    public override string LastMigrationId => "20270101122748_PartNameIgnoresCase";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1141,10 +1141,9 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.HasIndex("ManufacturerId");
+                b.HasIndex("CategoryId");
 
-                b.HasIndex("CategoryId", "ManufacturerId", "Name")
-                    .IsUnique();
+                b.HasIndex("ManufacturerId");
 
                 b.ToTable("ComponentParts");
             });

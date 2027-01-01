@@ -959,7 +959,7 @@ public class McpToolTests(McpToolHost host) : IClassFixture<McpToolHost>
         {
             var category = await db.ComponentCategories.OrderBy(c => c.SortOrder).FirstAsync(Ct);
             var condition = new ComponentCondition { Key = $"brukt-{Guid.NewGuid():N}"[..20] };
-            var catalogPart = new ComponentPart { CategoryId = category.Id, Name = "Ryzen 5 5600", Details = "6 kjerner" };
+            var catalogPart = new ComponentPart { CategoryId = category.Id, Name = "Ryzen 7 5700X", Details = "8 kjerner" };
             db.ComponentParts.Add(catalogPart);
             db.ComponentConditions.Add(condition);
             await db.SaveChangesAsync(Ct);

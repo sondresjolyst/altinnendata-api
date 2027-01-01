@@ -28,17 +28,27 @@ public sealed class PostgresDatabase : IAsyncLifetime
 
     /// <summary>
     /// A context on a new database, migrated to <paramref name="migration"/> when it is given and to the newest
-    /// migration otherwise.
+    /// migration otherwise. <paramref name="cLocale"/> creates the database with the C locale, as production has it.
     /// </summary>
-    public async Task<ApplicationDbContext> NewContextAsync(string? migration = null)
+    public async Task<ApplicationDbContext> NewContextAsync(string? migration = null, bool cLocale = false)
     {
+        var database = $"test_{Guid.NewGuid():N}";
         var connectionString = new NpgsqlConnectionStringBuilder(_container.GetConnectionString())
         {
-            Database = $"test_{Guid.NewGuid():N}",
+            Database = database,
             // Every test database would otherwise keep its own idle pool open until the run ends,
             // so the connection count grows with the number of tests.
             Pooling = false
         }.ConnectionString;
+
+        if (cLocale)
+        {
+            await using var admin = new NpgsqlConnection(_container.GetConnectionString());
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand(
+                $"""CREATE DATABASE "{database}" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'""", admin);
+            await create.ExecuteNonQueryAsync();
+        }
 
         var db = Create(connectionString);
         if (migration == null) await db.Database.MigrateAsync();
