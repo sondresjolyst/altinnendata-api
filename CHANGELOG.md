@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.30.3](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.2...v1.30.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **images:** move to Storage.Images 3.0.1 ([#298](https://github.com/sondresjolyst/altinnendata-api/issues/298)) ([0ba2a97](https://github.com/sondresjolyst/altinnendata-api/commit/0ba2a9750628131244f112ecb5978344cd342f8e))
+
 ## [1.30.2](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.1...v1.30.2) (2027-01-01)
 
 
