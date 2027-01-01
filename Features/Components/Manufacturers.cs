@@ -31,7 +31,7 @@ namespace altinnendata_api.Features.Components
         public static async Task<(ComponentManufacturer Manufacturer, bool Existing)> CreateCoreAsync(string rawName, ApplicationDbContext db, CancellationToken ct)
         {
             var name = rawName.Trim();
-            var existing = await db.ComponentManufacturers.FirstOrDefaultAsync(m => m.Name.ToLower() == name.ToLower(), ct);
+            var existing = await SameName(db, name).FirstOrDefaultAsync(ct);
             if (existing != null) return (existing, true);
 
             var manufacturer = new ComponentManufacturer { Name = name };
@@ -43,7 +43,7 @@ namespace altinnendata_api.Features.Components
             catch (DbUpdateException ex) when (IsNameConflict(ex))
             {
                 db.ChangeTracker.Clear();
-                var other = await db.ComponentManufacturers.FirstOrDefaultAsync(m => m.Name.ToLower() == name.ToLower(), ct);
+                var other = await SameName(db, name).FirstOrDefaultAsync(ct);
                 if (other == null) throw;
                 return (other, true);
             }
@@ -56,7 +56,7 @@ namespace altinnendata_api.Features.Components
             var manufacturer = await db.ComponentManufacturers.FindAsync([id], ct);
             if (manufacturer == null) return TypedResults.NotFound();
 
-            if (await db.ComponentManufacturers.AnyAsync(m => m.Id != id && m.Name.ToLower() == name.ToLower(), ct)) return NameTaken();
+            if (await SameName(db, name).AnyAsync(m => m.Id != id, ct)) return NameTaken();
 
             manufacturer.Name = name;
             try
@@ -71,6 +71,13 @@ namespace altinnendata_api.Features.Components
         }
 
         private const string NameIndex = "IX_ComponentManufacturers_LowerName";
+        private const string NameFoldingCollation = "pg_c_utf8";
+
+        // The database uses the C locale, whose lower() leaves Æ, Ø and Å alone, so names are folded with pg_c_utf8.
+        private static IQueryable<ComponentManufacturer> SameName(ApplicationDbContext db, string name) =>
+            db.Database.IsRelational()
+                ? db.ComponentManufacturers.Where(m => EF.Functions.Collate(m.Name, NameFoldingCollation).ToLower() == EF.Functions.Collate(name, NameFoldingCollation).ToLower())
+                : db.ComponentManufacturers.Where(m => m.Name.ToLower() == name.ToLower());
 
         /// <summary>Another request saved a manufacturer with the same name in any case between the check and the save.</summary>
         private static bool IsNameConflict(DbUpdateException ex) =>
