@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.30.1](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.0...v1.30.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update appkit hosting to 2.0.2 ([#292](https://github.com/sondresjolyst/altinnendata-api/issues/292)) ([ab6a09c](https://github.com/sondresjolyst/altinnendata-api/commit/ab6a09c54953f2c1d57c941ef2b21745024fd062))
+* **shop:** send the expired payment link email once ([#288](https://github.com/sondresjolyst/altinnendata-api/issues/288)) ([53f4728](https://github.com/sondresjolyst/altinnendata-api/commit/53f4728c3d9c6c7eb7768fd204eb2c961412042d))
+* **startup:** run the startup seeds under an advisory lock ([#291](https://github.com/sondresjolyst/altinnendata-api/issues/291)) ([b441c7b](https://github.com/sondresjolyst/altinnendata-api/commit/b441c7b20e5d8316e3427c1c1a274ae92b17314d))
+
 ## [1.30.0](https://github.com/sondresjolyst/altinnendata-api/compare/v1.29.0...v1.30.0) (2026-12-31)
 
 
