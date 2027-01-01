@@ -62,7 +62,12 @@ public class MigrationSafetyTests
     // the new instance is ready, and a helm rollback starts the previous image without undoing the migrations. A
     // change this test rejects needs an expand and contract across two releases. A migration listed here must be the
     // contract or backfill step of one.
-    private static readonly HashSet<string> ContractSteps = [];
+    private static readonly HashSet<string> ContractSteps =
+    [
+        // Deletes repeated renditions and swaps the image index for a unique one led by the same column. The previous
+        // release catches a failed rendition write and serves a stand-in rendition or the original.
+        "20270101110638_UniqueContentImageVariantWidth"
+    ];
 
     private static IReadOnlyList<(string Id, Migration Migration)> Migrations() =>
         typeof(ApplicationDbContext).Assembly.GetTypes()
