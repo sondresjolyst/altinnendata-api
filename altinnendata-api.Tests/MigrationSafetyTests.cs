@@ -85,28 +85,55 @@ public class MigrationSafetyTests
         Assert.Empty(breaking);
     }
 
-    private static AlterColumnOperation Alter(bool oldNullable, bool nullable, Type? oldType = null, string? oldColumnType = null,
-        object? oldDefault = null, object? newDefault = null) => new()
+    private static AddColumnOperation Add(bool nullable, object? defaultValue = null, string? defaultSql = null, string? computedSql = null) => new()
     {
-        Table = "T", Name = "C", ClrType = typeof(string), ColumnType = "text", IsNullable = nullable, DefaultValue = newDefault,
-        OldColumn = new AddColumnOperation
-        {
-            Table = "T", Name = "C", ClrType = oldType!, ColumnType = oldColumnType, IsNullable = oldNullable, DefaultValue = oldDefault
-        }
+        Table = "T", Name = "C", ClrType = typeof(int), IsNullable = nullable,
+        DefaultValue = defaultValue, DefaultValueSql = defaultSql, ComputedColumnSql = computedSql
     };
+
+    /// <summary>A text column altered without a change. <paramref name="change"/> sets what differs.</summary>
+    private static AlterColumnOperation Alter(Action<AlterColumnOperation>? change = null)
+    {
+        var op = new AlterColumnOperation
+        {
+            Table = "T", Name = "C", ClrType = typeof(string), ColumnType = "text", IsNullable = true,
+            OldColumn = new AddColumnOperation { Table = "T", Name = "C", ClrType = typeof(string), ColumnType = "text", IsNullable = true }
+        };
+        change?.Invoke(op);
+        return op;
+    }
 
     public static TheoryData<string, MigrationOperation, bool> Operations => new()
     {
         { "drop table", new DropTableOperation { Name = "T" }, true },
-        { "not null column without a default", new AddColumnOperation { Table = "T", Name = "C", ClrType = typeof(int), IsNullable = false }, true },
-        { "not null column with a default", new AddColumnOperation { Table = "T", Name = "C", ClrType = typeof(int), IsNullable = false, DefaultValue = 0 }, false },
-        { "nullable column", new AddColumnOperation { Table = "T", Name = "C", ClrType = typeof(int), IsNullable = true }, false },
-        { "nullable to not null", Alter(oldNullable: true, nullable: false, typeof(string), "text"), true },
-        { "not null column loses its default", Alter(oldNullable: false, nullable: false, typeof(string), "text", oldDefault: ""), true },
-        { "not null column keeps its default", Alter(oldNullable: false, nullable: false, typeof(string), "text", oldDefault: "", newDefault: ""), false },
-        { "old type not given", Alter(oldNullable: true, nullable: true), false },
-        { "other type", Alter(oldNullable: true, nullable: true, typeof(int), "integer"), true },
-        { "raw SQL", new SqlOperation { Sql = "UPDATE \"T\" SET \"C\" = 1" }, true }
+        { "drop column", new DropColumnOperation { Table = "T", Name = "C" }, true },
+        { "rename table", new RenameTableOperation { Name = "T", NewName = "U" }, true },
+        { "rename column", new RenameColumnOperation { Table = "T", Name = "C", NewName = "D" }, true },
+        { "rename index", new RenameIndexOperation { Table = "T", Name = "I", NewName = "J" }, true },
+        { "drop index", new DropIndexOperation { Table = "T", Name = "I" }, true },
+        { "drop primary key", new DropPrimaryKeyOperation { Table = "T", Name = "PK" }, true },
+        { "drop unique constraint", new DropUniqueConstraintOperation { Table = "T", Name = "AK" }, true },
+        { "not null column without a default", Add(nullable: false), true },
+        { "not null column with a default value", Add(nullable: false, defaultValue: 0), false },
+        { "not null column with a default SQL", Add(nullable: false, defaultSql: "0"), false },
+        { "not null computed column", Add(nullable: false, computedSql: "1"), false },
+        { "nullable column", Add(nullable: true), false },
+        { "unchanged column", Alter(), false },
+        { "nullable to not null", Alter(o => o.IsNullable = false), true },
+        { "not null column loses its default value", Alter(o => { o.IsNullable = false; o.OldColumn.IsNullable = false; o.OldColumn.DefaultValue = ""; }), true },
+        { "not null column loses its default SQL", Alter(o => { o.IsNullable = false; o.OldColumn.IsNullable = false; o.OldColumn.DefaultValueSql = "''"; }), true },
+        { "not null column keeps its default", Alter(o => { o.IsNullable = false; o.OldColumn.IsNullable = false; o.OldColumn.DefaultValue = ""; o.DefaultValue = ""; }), false },
+        { "other CLR type", Alter(o => o.OldColumn.ClrType = typeof(int)), true },
+        { "old CLR type not given", Alter(o => o.OldColumn.ClrType = null!), false },
+        { "other column type", Alter(o => o.OldColumn.ColumnType = "character varying(40)"), true },
+        { "old column type not given", Alter(o => o.OldColumn.ColumnType = null), false },
+        { "shorter max length", Alter(o => { o.OldColumn.MaxLength = 80; o.MaxLength = 40; }), true },
+        { "max length on a column that had none", Alter(o => o.MaxLength = 40), true },
+        { "longer max length", Alter(o => { o.OldColumn.MaxLength = 40; o.MaxLength = 80; }), false },
+        { "check constraint", new AddCheckConstraintOperation { Table = "T", Name = "CK", Sql = "\"C\" > 0" }, true },
+        { "raw SQL", new SqlOperation { Sql = "UPDATE \"T\" SET \"C\" = 1" }, true },
+        { "new table", new CreateTableOperation { Name = "T" }, false },
+        { "new index", new CreateIndexOperation { Table = "T", Name = "I", Columns = ["C"] }, false }
     };
 
     [Theory]
