@@ -93,13 +93,14 @@ The container runs as the non-root `app` user with a read-only root filesystem,
 so anything written at runtime needs a volume. Uploaded images go to the
 `/data/images` mount. The data protection key ring is stored in the database.
 
-A deploy is a rolling update. The new pod applies pending migrations at startup
-and goes ready only when they are done. The old pod keeps serving until then, on
-the new schema once it is applied, so every migration must work with the previous
-release. Drop or rename a table or column over two releases: stop using it in the
-first and remove it in the second. `MigrationSafetyTests` fails on a migration
-that breaks this. The startup probe gives a long migration time to finish before
-the liveness probe can restart the pod.
+A deploy is a rolling update. The new pod applies pending migrations at startup.
+It goes ready only when they are done. The old pod keeps serving until then. Once
+the migrations are applied, the old pod runs on the new schema. Every migration
+must work with the previous release. Drop or rename a table or column over two
+releases: stop using it in the first and remove it in the second.
+`MigrationSafetyTests` fails on a migration that breaks this. The startup probe
+gives a long migration time to finish before the liveness probe can restart the
+pod.
 
 A push to `main` builds the `dev` tag. A release-please release builds `vX.Y.Z`,
 tags it `latest` and opens a chart bump against
