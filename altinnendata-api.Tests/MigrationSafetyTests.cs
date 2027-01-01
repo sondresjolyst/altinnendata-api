@@ -58,9 +58,10 @@ public class MigrationSafetyTests
         "20261231192823_AddEnquiryReferralSource"
     ];
 
-    // During a rolling update the old instance keeps serving on the new schema until the new one is ready, so a
-    // migration must leave the schema usable by the previous release. A change this test rejects needs an expand and
-    // contract across two releases. A migration listed here must be the contract or backfill step of one.
+    // The previous release runs on the migrated schema in two cases: it keeps serving during a rolling update until
+    // the new instance is ready, and a helm rollback starts the previous image without undoing the migrations. A
+    // change this test rejects needs an expand and contract across two releases. A migration listed here must be the
+    // contract or backfill step of one.
     private static readonly HashSet<string> ContractSteps = [];
 
     private static IReadOnlyList<(string Id, Migration Migration)> Migrations() =>
