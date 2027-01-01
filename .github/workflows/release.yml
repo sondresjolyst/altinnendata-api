@@ -79,7 +79,7 @@ jobs:
     name: Update Chart
     needs: [release-please, deploy-prod, get-tag]
     if: ${{ always() && needs.get-tag.result == 'success' && needs.deploy-prod.result == 'success' }}
-    uses: sondresjolyst/tumogroup-charts/.github/workflows/update-chart.yml@main
+    uses: sondresjolyst/tumogroup-charts/.github/workflows/update-chart.yml@82e6568f19d7a7905f35b9d9d3e19866c3d5228b # main
     permissions:
       contents: read
     secrets:
