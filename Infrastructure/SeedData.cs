@@ -1,9 +1,13 @@
 using Microsoft.EntityFrameworkCore;
 using altinnendata_api.Models;
+using altinnendata_api.Models.Admin;
 
 namespace altinnendata_api.Infrastructure
 {
-    /// <summary>Seeds the component categories a PC build is described with. Existing keys are left alone.</summary>
+    /// <summary>
+    /// Seeds the site settings row and the component categories a PC build is described with. Existing rows are left
+    /// alone. Each seed runs under <see cref="SeedLock"/>.
+    /// </summary>
     public static class SeedData
     {
         private static readonly (string Key, int SortOrder, string No, string En)[] Categories =
@@ -20,7 +24,18 @@ namespace altinnendata_api.Infrastructure
             ("os", 100, "Operativsystem", "Operating system")
         ];
 
-        public static async Task EnsureComponentCategoriesAsync(ApplicationDbContext db, CancellationToken ct = default)
+        public static Task EnsureAppSettingsAsync(ApplicationDbContext db, CancellationToken ct = default) =>
+            SeedLock.RunAsync(db, async token =>
+            {
+                if (await db.AppSettings.AnyAsync(a => a.Id == 1, token)) return;
+                db.AppSettings.Add(new AppSettings());
+                await db.SaveChangesAsync(token);
+            }, ct);
+
+        public static Task EnsureComponentCategoriesAsync(ApplicationDbContext db, CancellationToken ct = default) =>
+            SeedLock.RunAsync(db, token => AddMissingCategoriesAsync(db, token), ct);
+
+        private static async Task AddMissingCategoriesAsync(ApplicationDbContext db, CancellationToken ct)
         {
             var existing = await db.ComponentCategories.Select(c => c.Key).ToListAsync(ct);
             var missing = Categories.Where(c => !existing.Contains(c.Key)).ToList();

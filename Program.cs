@@ -187,12 +187,7 @@ namespace altinnendata_api
             {
                 var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
-                if (await context.AppSettings.FindAsync(1) == null)
-                {
-                    context.AppSettings.Add(new AppSettings());
-                    await context.SaveChangesAsync();
-                }
-
+                await SeedData.EnsureAppSettingsAsync(context);
                 await SeedData.EnsureComponentCategoriesAsync(context);
                 await app.Services.SeedAppKitLegalPagesAsync<ApplicationDbContext>(LegalSeedText.All);
                 // After the legal pages, so the seeded terms predate the shop settings baseline.
