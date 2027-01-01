@@ -823,6 +823,29 @@ public class PaymentLinkTests : TestBase
     }
 
     [Fact]
+    public async Task Polling_TwoInstancesClosingTheSameLinkAtOnce_TellTheOwnerOnce()
+    {
+        await using var db = await postgres.NewContextAsync();
+        var (_, orderId) = await SeedLostAsync(db);
+        await SendAsync(db, orderId);
+        var expiresAt = (await OrderAsync(db, orderId)).PaymentLinkExpiresAt!.Value;
+        var closedByOther = 0;
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(db.Database.GetConnectionString())
+            .AddInterceptors(new AfterFirstQuery(async () => closedByOther = await CloseExpiredAsync(db, expiresAt)))
+            .Options;
+        await using var second = new ApplicationDbContext(options);
+        var handler = new ShopWebhookHandler(second, _vipps.Object, _notices.Queue, NullLogger<ShopWebhookHandler>.Instance);
+        var closed = await new ShopPaymentPolling(second, _vipps.Object, handler, _notifier.Object, NullLogger<ShopPaymentPolling>.Instance)
+            .CloseExpiredLinksAsync(expiresAt, Ct);
+
+        Assert.Equal((1, 0), (closedByOther, closed));
+        _notifier.Verify(n => n.PaymentLinkExpiredAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Null((await OrderAsync(db, orderId)).PaymentLinkTokenHash);
+    }
+
+    [Fact]
     public async Task Polling_LeavesALinkWhosePaymentIsStillOpen()
     {
         await using var db = await postgres.NewContextAsync();
