@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.30.5](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.4...v1.30.5) (2027-01-01)
+
+
+### Bug Fixes
+
+* **components:** fold manufacturer names with pg_c_utf8 in the unique index ([#301](https://github.com/sondresjolyst/altinnendata-api/issues/301)) ([fc60f8c](https://github.com/sondresjolyst/altinnendata-api/commit/fc60f8c131170d41ebc4941b2caabf954ad86084)), closes [#296](https://github.com/sondresjolyst/altinnendata-api/issues/296)
+
 ## [1.30.4](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.3...v1.30.4) (2027-01-01)
 
 
