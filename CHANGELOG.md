@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.30.6](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.5...v1.30.6) (2027-01-02)
+
+
+### Dependencies
+
+* **nuget:** bump SjolystInnovation.AppKit.Hosting to 2.0.3 ([#306](https://github.com/sondresjolyst/altinnendata-api/issues/306)) ([9da5690](https://github.com/sondresjolyst/altinnendata-api/commit/9da5690a8ed9cb90a4e64004d20695bb04e6405f))
+
 ## [1.30.5](https://github.com/sondresjolyst/altinnendata-api/compare/v1.30.4...v1.30.5) (2027-01-01)
 
 
